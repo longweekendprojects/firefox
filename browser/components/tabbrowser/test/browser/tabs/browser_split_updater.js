@@ -71,7 +71,7 @@ add_task(async function test_newer_release_offers_restart() {
     "The check time is saved"
   );
 
-  notification().buttonContainer.querySelector("button").click();
+  notification().buttonContainer.querySelector("moz-button").click();
   is(updates.length, 1, "Restart to Update starts the update");
   is(updates[0].stamp, "261120-0900", "It updates to the newer build");
 });
@@ -143,7 +143,7 @@ add_task(async function test_check_now_ignores_daily_limit() {
     "split-update-available",
     "Notice offers the update"
   );
-  notification().buttonContainer.querySelector("button").click();
+  notification().buttonContainer.querySelector("moz-button").click();
   is(updates.length, 1, "Restart to Update starts the update");
 });
 
@@ -154,7 +154,7 @@ add_task(async function test_check_now_reports_failure() {
     "split-update-check-failed",
     "It says the check failed"
   );
-  let button = notification().buttonContainer.querySelector("button");
+  let button = notification().buttonContainer.querySelector("moz-button");
   is(
     button.getAttribute("data-l10n-id"),
     "split-update-try-again",

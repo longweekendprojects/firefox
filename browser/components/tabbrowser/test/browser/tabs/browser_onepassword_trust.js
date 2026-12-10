@@ -71,7 +71,7 @@ add_task(async function test_notice_stays_until_trusted() {
     "Notice explains Add Browser"
   );
 
-  notification().buttonContainer.querySelector("button").click();
+  notification().buttonContainer.querySelector("moz-button").click();
   is(launched, 1, "1Password was opened");
   ok(notification(), "Notice stays after opening 1Password");
 

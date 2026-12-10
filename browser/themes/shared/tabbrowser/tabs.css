@@ -4375,7 +4375,7 @@ toolbar:not(#TabsToolbar) #firefox-view-button {
 
   /* The first tab sits one tab gap under the New Tab row. */
   #tabbrowser-arrowscrollbox .tabbrowser-tab:is(:nth-child(1 of :not([hidden], [pinned])), :nth-child(1 of :not([hidden], [pinned], [pinned-list]))) {
-    padding-block-start: var(--tab-padding-block-start);
+    --tab-padding-block-start: inherit;
   }
 
   > #tabbrowser-arrowscrollbox,

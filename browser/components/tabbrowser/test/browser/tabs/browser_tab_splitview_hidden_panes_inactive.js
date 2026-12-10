@@ -44,7 +44,11 @@ async function assertInactive(tab, message) {
     () => !tab.linkedBrowser.docShellIsActive,
     `${message}: docshell is inactive`
   );
-  is(await visibility(tab), "hidden", `${message}: page is hidden`);
+  // The content process learns of the change a moment later.
+  await TestUtils.waitForCondition(
+    async () => (await visibility(tab)) == "hidden",
+    `${message}: page is hidden`
+  );
 }
 
 async function assertActive(tab, message) {

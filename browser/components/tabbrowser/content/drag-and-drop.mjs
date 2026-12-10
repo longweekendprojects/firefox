@@ -1446,11 +1446,7 @@ export class TabDragAndDrop {
     }
 
     let dropTab = pane ?? tab;
-    if (
-      dataTransferOrderedTabs.length == 1 &&
-      isTab(dropTab) &&
-      !fromTabList
-    ) {
+    if (dataTransferOrderedTabs.length == 1 && isTab(dropTab) && !fromTabList) {
       contentDrop().start(tab, dropTab, dropTab._selectedBeforeMouseDown);
     }
     dropTab._selectedBeforeMouseDown = null;
@@ -2307,11 +2303,7 @@ export class TabDragAndDrop {
     if (screenPos == dragData.animLastScreenPos) {
       let target = dragData.splitTarget;
       let side = target && this.#splitSide(target, event);
-      if (
-        side &&
-        side != dragData.splitSide &&
-        this.#splitPlan(target, side)
-      ) {
+      if (side && side != dragData.splitSide && this.#splitPlan(target, side)) {
         this.#setSplitTarget(dragData, target, side);
       }
       return;
@@ -2410,11 +2402,8 @@ export class TabDragAndDrop {
     dragData.translatePos = translate;
     if (!isPinned && this._tabbrowserTabs.verticalMode) {
       dragData.pinnedListTarget =
-        window.gPinnedList?.dragTarget(
-          draggedTab,
-          event.clientY,
-          shiftSize
-        ) ?? null;
+        window.gPinnedList?.dragTarget(draggedTab, event.clientY, shiftSize) ??
+        null;
     }
 
     tabs = tabs.filter(t => !movingTabsSet.has(t) || t == draggedTab);
@@ -3070,10 +3059,7 @@ export class TabDragAndDrop {
       "div"
     );
     floating.id = "unpin-drag-row";
-    let icon = document.createElementNS(
-      "http://www.w3.org/1999/xhtml",
-      "img"
-    );
+    let icon = document.createElementNS("http://www.w3.org/1999/xhtml", "img");
     icon.src =
       draggedTab.getAttribute("image") ||
       "chrome://global/skin/icons/defaultFavicon.svg";
@@ -3205,15 +3191,11 @@ export class TabDragAndDrop {
   #measurePinGrid() {
     let container = this._tabbrowserTabs.pinnedTabsContainer;
     let tiles = this._tabbrowserTabs.visibleTabs.filter(t => t.pinned);
-    let rects = tiles.map(t =>
-      window.windowUtils.getBoundsWithoutFlushing(t)
-    );
+    let rects = tiles.map(t => window.windowUtils.getBoundsWithoutFlushing(t));
     let first = rects[0];
     let gap =
       parseFloat(
-        window
-          .getComputedStyle(container)
-          .getPropertyValue("--pinned-tile-gap")
+        window.getComputedStyle(container).getPropertyValue("--pinned-tile-gap")
       ) || 0;
     let wrapper = container.shadowRoot?.querySelector(
       "[part~='items-wrapper']"
@@ -3321,10 +3303,7 @@ export class TabDragAndDrop {
       "div"
     );
     floating.id = "pin-drag-tile";
-    let icon = document.createElementNS(
-      "http://www.w3.org/1999/xhtml",
-      "img"
-    );
+    let icon = document.createElementNS("http://www.w3.org/1999/xhtml", "img");
     icon.src =
       draggedTab.getAttribute("image") ||
       "chrome://global/skin/icons/defaultFavicon.svg";

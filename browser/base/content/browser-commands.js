@@ -124,6 +124,12 @@ var BrowserCommands = {
     if (!tab || tab.hidden) {
       return;
     }
+    // The blank pane shows the bookmarks toolbar. Show it before the new tab
+    // and the split are laid out, so pages resize once, straight to their
+    // pane.
+    if (gBookmarksToolbarVisibility == "newtab") {
+      setToolbarVisibility(BookmarkingUI.toolbar, true, false, false);
+    }
     let splitview = tab.splitview;
     // A new pane starts blank with its address field focused. The new tab
     // page needs more width than a pane often has, and a blank page costs
@@ -184,6 +190,7 @@ var BrowserCommands = {
             if (gBrowser.selectedTab == tab) {
               tab.linkedBrowser.focus();
             }
+            updateBookmarkToolbarVisibility();
           },
           reveal
         );
@@ -205,7 +212,7 @@ var BrowserCommands = {
     Cc["@mozilla.org/widget/clipboardhelper;1"]
       .getService(Ci.nsIClipboardHelper)
       .copyString(
-        gURLBar.makeURIReadable(uri).displaySpec,
+        BrowserUtils.getExposableURI(uri).displaySpec,
         null,
         PrivateBrowsingUtils.isWindowPrivate(window)
       );

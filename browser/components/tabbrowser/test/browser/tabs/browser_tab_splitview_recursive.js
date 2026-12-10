@@ -1586,3 +1586,23 @@ add_task(async function test_swipe_navigates_pane_under_pointer() {
   splitview.close();
   await TestUtils.waitForCondition(() => !splitview.isConnected);
 });
+
+add_task(async function test_undone_split_hides_bookmarks_toolbar_again() {
+  const tab = await addLoadedTab();
+  await BrowserTestUtils.switchTab(gBrowser, tab);
+  const bar = BookmarkingUI.toolbar;
+  ok(bar.collapsed, "The bookmarks toolbar is hidden on a web page");
+  BrowserCommands.splitPane("right");
+  ok(!bar.collapsed, "It shows with the blank pane, before the split lays out");
+  await TestUtils.waitForCondition(() => gURLBar.focused, "Command bar open");
+  EventUtils.synthesizeKey("KEY_Escape");
+  await TestUtils.waitForCondition(
+    () => !tab.splitview && gBrowser.selectedTab == tab,
+    "Escape undoes the split"
+  );
+  await TestUtils.waitForCondition(
+    () => bar.collapsed,
+    "The bookmarks toolbar hides again"
+  );
+  BrowserTestUtils.removeTab(tab);
+});
