@@ -60,6 +60,8 @@ ChromeUtils.defineESModuleGetters(lazy, {
   ScreenshotsUtils:
     "moz-src:///browser/components/screenshots/ScreenshotsUtils.sys.mjs",
   SearchService: "moz-src:///toolkit/components/search/SearchService.sys.mjs",
+  SessionStore:
+    "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   SearchSERPTelemetry:
     "moz-src:///browser/components/search/SearchSERPTelemetry.sys.mjs",
   SessionStartup:
@@ -1341,6 +1343,18 @@ BrowserGlue.prototype = {
 
     // browser.warnOnQuit is a hidden global boolean to override all quit prompts.
     if (!Services.prefs.getBoolPref("browser.warnOnQuit")) {
+      return;
+    }
+
+    // The next start restores every window and tab, so quitting loses
+    // nothing. Private windows are never restored, so they still warn.
+    if (
+      lazy.SessionStore.willAutoRestore &&
+      !Services.prefs.getBoolPref("browser.sessionstore.warnOnQuit", false) &&
+      !lazy.BrowserWindowTracker.orderedWindows.some(
+        win => !win.closed && lazy.PrivateBrowsingUtils.isWindowPrivate(win)
+      )
+    ) {
       return;
     }
 
