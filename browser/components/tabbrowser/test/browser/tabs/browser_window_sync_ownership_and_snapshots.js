@@ -103,9 +103,14 @@ add_task(async function test_dual_selected_tab_snapshot_and_reclaim() {
     t => t.getAttribute("sync-id") == syncIdA
   );
 
-  // Keep tabA selected in window 1 while selecting mirrorA in window 2.
+  // Opening win2 while tabA is selected in window 1 resumes tabA in win2,
+  // claiming live ownership in win2 and snapshotting window 1.
   Assert.equal(gBrowser.selectedTab, tabA, "tabA is selected in window 1");
-  win2.gBrowser.selectedTab = mirrorA;
+  Assert.equal(
+    win2.gBrowser.selectedTab,
+    mirrorA,
+    "win2 resumed active tabA from window 1"
+  );
 
   await TestUtils.waitForCondition(
     () => !mirrorA.hasAttribute("window-sync-mirror") && mirrorA.linkedPanel,

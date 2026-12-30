@@ -8454,8 +8454,10 @@ export class Tabbrowser {
     }
 
     // tell a new window to take the "dropped" tab
+    const detachedItem = aTab.splitview ?? aTab;
+    lazy.WindowSync.ensureOwnershipBeforeDetach(detachedItem);
     let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
-    args.appendElement(/** @type {nsISupports} */ (aTab.splitview ?? aTab));
+    args.appendElement(/** @type {nsISupports} */ (detachedItem));
     const unsynced =
       features.unsynced ?? lazy.WindowSync.isSyncedWindow(this.documentGlobal);
     delete features.unsynced;

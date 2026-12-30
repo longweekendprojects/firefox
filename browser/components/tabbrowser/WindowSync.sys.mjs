@@ -88,6 +88,14 @@ function getTabURL(tab) {
   if (tab.hasAttribute(MIRROR_ATTR) && tab._windowSyncURL) {
     return tab._windowSyncURL;
   }
+  if (!tab.linkedPanel) {
+    try {
+      const lazyUrl = lazy.SessionStore.getLazyTabValue(tab, "url");
+      if (lazyUrl && lazyUrl != "about:blank") {
+        return lazyUrl;
+      }
+    } catch {}
+  }
   const spec = tab.linkedBrowser?.currentURI?.spec;
   if (spec && spec != "about:blank") {
     return spec;
@@ -127,10 +135,14 @@ class _WindowSync {
   /** @type {WeakMap<Window, object>} */
   #windowState = new WeakMap();
 
+  /** @type {Set<string>} */
+  #inFlightSwaps = new Set();
+
   #syncing = 0;
   #prefObserverAdded = false;
   #canonicalNotifyTimer = null;
   #lastRemotePullAt = 0;
+  #lastMruTimestamp = 0;
   #modelProviderWired = false;
 
   isEnabled() {
@@ -349,6 +361,33 @@ class _WindowSync {
     }
     if (view.activeSpace && win.gSpaces?.switchTo) {
       win.gSpaces.switchTo(view.activeSpace);
+    }
+  }
+
+  /**
+   * Synchronously transfers live ownership into `item` (a tab, split view, or
+   * tab group) before it is detached into an unsynced window.
+   *
+   * @param {Element} item
+   */
+  ensureOwnershipBeforeDetach(item) {
+    if (!item || !this.isEnabled()) {
+      return;
+    }
+    const tabs = item.splitview?.tabs ?? item.tabs ?? [item];
+    for (const tab of tabs) {
+      const syncId = tab?.getAttribute?.(SYNC_ID_ATTR);
+      if (!syncId) {
+        continue;
+      }
+      const ownerTab = this.#getLiveOwner(syncId);
+      if (ownerTab && ownerTab !== tab) {
+        this.#transferLiveTab(syncId, tab, ownerTab, {
+          keepOwnerMounted: false,
+        });
+      } else if (!ownerTab && tab.hasAttribute(MIRROR_ATTR)) {
+        this.#materializeUnownedMirror(tab.documentGlobal, tab, syncId);
+      }
     }
   }
 
@@ -583,6 +622,7 @@ class _WindowSync {
                 pinned: Boolean(data.pinned),
                 userContextId: data.userContextId || 0,
                 skipAnimation: true,
+                bulkOrderedOpen: true,
               });
               if (!tab) {
                 continue;
@@ -741,9 +781,10 @@ class _WindowSync {
   }
 
   #pickCanonicalWindow(excludeWin = null) {
-    const top = lazy.BrowserWindowTracker.getTopWindow({ private: false });
-    if (top && top !== excludeWin && this.#windows.has(top) && !top.closed) {
-      return top;
+    for (const win of lazy.BrowserWindowTracker.orderedWindows) {
+      if (win !== excludeWin && this.#windows.has(win) && !win.closed) {
+        return win;
+      }
     }
     for (const win of this.#windows) {
       if (win !== excludeWin && !win.closed) {
@@ -751,6 +792,43 @@ class _WindowSync {
       }
     }
     return null;
+  }
+
+  #nextMruTimestamp() {
+    this.#lastMruTimestamp = Math.max(Date.now(), this.#lastMruTimestamp + 1);
+    return this.#lastMruTimestamp;
+  }
+
+  #getTabLastAccessed(tab) {
+    if (!tab) {
+      return 0;
+    }
+    if (tab._lastAccessed == Infinity) {
+      return this.#nextMruTimestamp();
+    }
+    if (typeof tab._lastAccessed == "number" && Number.isFinite(tab._lastAccessed)) {
+      return tab._lastAccessed;
+    }
+    return tab.lastAccessed || 0;
+  }
+
+  #setTabLastAccessed(tab, timestamp) {
+    if (!tab || tab.closing) {
+      return;
+    }
+    if (tab.selected) {
+      tab._lastAccessed = Infinity;
+    } else if (typeof timestamp == "number" && Number.isFinite(timestamp)) {
+      tab._lastAccessed = timestamp;
+    }
+  }
+
+  #refreshCtrlTabOrder(win) {
+    try {
+      if (win?.ctrlTab?._recentlyUsedTabs) {
+        win.ctrlTab._initRecentlyUsedTabs();
+      }
+    } catch {}
   }
 
   #getLiveOwner(syncId) {
@@ -898,9 +976,15 @@ class _WindowSync {
     this.#assignInitialIds(sourceWin);
     const activeSpace = sourceWin.gSpaces?.getActiveId?.();
     const initialTab = win.gBrowser.selectedTab;
+    const initialArg =
+      typeof win.arguments?.[0] == "string" ? win.arguments[0] : "";
+    const initialTabIsBlank =
+      isBlankURI(getTabURL(initialTab)) && isBlankURI(initialArg);
+    const sourceSelectedSyncId =
+      sourceWin.gBrowser.selectedTab?.getAttribute(SYNC_ID_ATTR) || null;
+    let resumeTarget = null;
 
     this.#withSyncGuard(() => {
-      // Keep the fresh New Tab local (no sync-id) in the opener's active space.
       if (initialTab && !isSpecialTab(initialTab)) {
         initialTab.removeAttribute(SYNC_ID_ATTR);
         initialTab.removeAttribute(MIRROR_ATTR);
@@ -909,15 +993,63 @@ class _WindowSync {
         }
       }
       this.#syncMissingTabsFrom(win, sourceWin);
-      if (activeSpace && win.gSpaces?.switchTo) {
-        win.gSpaces.switchTo(activeSpace, { tab: initialTab });
+
+      if (initialTabIsBlank && sourceSelectedSyncId) {
+        const candidate = this.#findTabBySyncId(win, sourceSelectedSyncId);
+        if (candidate && !candidate.closing) {
+          resumeTarget = candidate;
+        }
+      }
+
+      if (resumeTarget) {
+        const unit = resumeTarget.splitview?.tabs ?? [resumeTarget];
+        for (const t of unit) {
+          t._windowSyncSwapping = true;
+        }
+        try {
+          if (activeSpace && win.gSpaces?.switchTo) {
+            win.gSpaces.switchTo(activeSpace, { tab: resumeTarget });
+          }
+          if (win.gBrowser.selectedTab !== resumeTarget) {
+            win.gBrowser.selectedTab = resumeTarget;
+          }
+          win.gSpaces?.syncVisibility?.();
+          if (
+            initialTab &&
+            initialTab !== resumeTarget &&
+            initialTab.isConnected &&
+            !initialTab.closing &&
+            win.gBrowser.tabs.length > 1
+          ) {
+            win.gBrowser.removeTab(initialTab, {
+              animate: false,
+              skipPermitUnload: true,
+            });
+          }
+        } finally {
+          for (const t of unit) {
+            t._windowSyncSwapping = false;
+          }
+        }
+        const state = this.#windowState.get(win);
+        if (state) {
+          state.prevSelectedTab = resumeTarget;
+        }
       } else {
+        if (activeSpace && win.gSpaces?.switchTo) {
+          win.gSpaces.switchTo(activeSpace, { tab: initialTab });
+        }
         win.gSpaces?.syncVisibility?.();
+        if (initialTab?.isConnected && !initialTab.closing) {
+          win.gBrowser.selectedTab = initialTab;
+        }
       }
-      if (initialTab?.isConnected && !initialTab.closing) {
-        win.gBrowser.selectedTab = initialTab;
-      }
+      this.#refreshCtrlTabOrder(win);
     });
+
+    if (resumeTarget?.isConnected && !resumeTarget.closing) {
+      this.#ensureOwnership(win, resumeTarget);
+    }
   }
 
   #reconcileRestoredWindow(win) {
@@ -967,12 +1099,30 @@ class _WindowSync {
       }
       let dstTab = this.#findTabBySyncId(targetWin, syncId);
       if (!dstTab) {
-        dstTab = this.#createMirrorTab(targetWin, srcTab, syncId);
+        const insertOptions = this.#computeMirrorInsertOptions(
+          sourceWin,
+          srcTab,
+          targetWin
+        );
+        dstTab = this.#createMirrorTab(targetWin, srcTab, syncId, insertOptions);
       } else {
         this.#copyTabMetadata(srcTab, dstTab);
       }
       if (dstTab) {
+        this.#setTabLastAccessed(dstTab, this.#getTabLastAccessed(srcTab));
         createdBySyncId.set(syncId, dstTab);
+      }
+    }
+
+    for (const srcTab of sourceWin.gBrowser.tabs) {
+      const ownerSyncId = srcTab.owner?.getAttribute?.(SYNC_ID_ATTR);
+      if (!ownerSyncId) {
+        continue;
+      }
+      const dstTab = createdBySyncId.get(srcTab.getAttribute(SYNC_ID_ATTR));
+      const dstOwner = this.#findTabBySyncId(targetWin, ownerSyncId);
+      if (dstTab && dstOwner && dstTab !== dstOwner) {
+        dstTab.owner = dstOwner;
       }
     }
 
@@ -1036,6 +1186,7 @@ class _WindowSync {
     }
 
     targetWin.gSpaces?.syncVisibility?.();
+    this.#refreshCtrlTabOrder(targetWin);
   }
 
   #createMirrorTab(targetWin, srcTab, syncId, insertOptions = {}) {
@@ -1045,6 +1196,7 @@ class _WindowSync {
       pinned: srcTab.pinned,
       userContextId: srcTab.userContextId || 0,
       skipAnimation: true,
+      bulkOrderedOpen: true,
       ...insertOptions,
     });
     if (!mirror) {
@@ -1340,7 +1492,45 @@ class _WindowSync {
     if (!tab || isSpecialTab(tab)) {
       return;
     }
+    this.#syncMruSelection(win, tab, prev);
     this.#ensureOwnership(win, tab);
+  }
+
+  #syncMruSelection(win, tab, prev) {
+    const prevSyncId =
+      prev && prev !== tab ? prev.getAttribute?.(SYNC_ID_ATTR) : null;
+    const curSyncId = tab.getAttribute?.(SYNC_ID_ATTR);
+    if (!prevSyncId && !curSyncId) {
+      return;
+    }
+    const prevTs = prevSyncId ? this.#nextMruTimestamp() : 0;
+    const curTs = curSyncId ? this.#nextMruTimestamp() : 0;
+    if (prevSyncId && prev.isConnected && !prev.closing && !prev.selected) {
+      this.#setTabLastAccessed(prev, prevTs);
+    }
+    for (const otherWin of this.#windows) {
+      if (otherWin === win || otherWin.closed) {
+        continue;
+      }
+      let touched = false;
+      if (prevSyncId) {
+        const prevMirror = this.#findTabBySyncId(otherWin, prevSyncId);
+        if (prevMirror && !prevMirror.selected) {
+          this.#setTabLastAccessed(prevMirror, prevTs);
+          touched = true;
+        }
+      }
+      if (curSyncId) {
+        const curMirror = this.#findTabBySyncId(otherWin, curSyncId);
+        if (curMirror && !curMirror.selected) {
+          this.#setTabLastAccessed(curMirror, curTs);
+          touched = true;
+        }
+      }
+      if (touched) {
+        this.#refreshCtrlTabOrder(otherWin);
+      }
+    }
   }
 
   #onWindowActivate(win) {
@@ -1412,7 +1602,7 @@ class _WindowSync {
 
     for (const targetTab of unit) {
       const syncId = targetTab.getAttribute(SYNC_ID_ATTR);
-      if (!syncId) {
+      if (!syncId || this.#inFlightSwaps.has(syncId)) {
         continue;
       }
       const ownerTab = this.#getLiveOwner(syncId);
@@ -1428,6 +1618,7 @@ class _WindowSync {
       if (ownerTab && ownerTab.documentGlobal !== win) {
         if (isTabVisibleInWindow(ownerTab)) {
           targetTab._windowSyncSwapping = true;
+          this.#inFlightSwaps.add(syncId);
           asyncPairs.push({ syncId, targetTab, ownerTab });
         } else {
           this.#transferLiveTab(syncId, targetTab, ownerTab, {
@@ -1459,6 +1650,9 @@ class _WindowSync {
         )
       );
       if (win.closed || !this.#windows.has(win)) {
+        for (const { ownerTab } of pairs) {
+          lazy.WindowSyncSnapshot.clear(ownerTab);
+        }
         return;
       }
       for (const { syncId, targetTab, ownerTab } of pairs) {
@@ -1481,7 +1675,8 @@ class _WindowSync {
         });
       }
     } finally {
-      for (const { targetTab } of pairs) {
+      for (const { syncId, targetTab } of pairs) {
+        this.#inFlightSwaps.delete(syncId);
         targetTab._windowSyncSwapping = false;
       }
     }
@@ -1604,9 +1799,11 @@ class _WindowSync {
           tab,
           otherWin
         );
+        const targetIndex =
+          mirror.index < tabIndex ? tabIndex - 1 : tabIndex;
         const item = mirror.splitview ?? mirror;
-        if (mirror.index != tabIndex) {
-          otherWin.gBrowser.moveTabTo(item, { tabIndex });
+        if (mirror.index != targetIndex) {
+          otherWin.gBrowser.moveTabTo(item, { tabIndex: targetIndex });
         }
       }
     });

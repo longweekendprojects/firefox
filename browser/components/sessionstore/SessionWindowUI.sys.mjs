@@ -9,6 +9,7 @@ const lazy = XPCOMUtils.declareLazy({
   SessionStore:
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
   TabMetrics: "moz-src:///browser/components/tabbrowser/TabMetrics.sys.mjs",
+  WindowSync: "moz-src:///browser/components/tabbrowser/WindowSync.sys.mjs",
 });
 
 /**
@@ -80,6 +81,26 @@ export var SessionWindowUI = {
           "sourceWindowSSId argument to undoCloseTab didn't resolve to a window"
         );
       }
+    } else if (
+      aIndex === undefined &&
+      lazy.WindowSync.isSyncedWindow(window)
+    ) {
+      let bestWin = window;
+      let bestClosedAt = -1;
+      for (let win of lazy.WindowSync.getSyncedWindows()) {
+        let closedData = lazy.SessionStore.getClosedTabDataForWindow(win);
+        let closedAt = closedData[0]?.closedAt ?? -1;
+        if (closedAt > bestClosedAt) {
+          bestClosedAt = closedAt;
+          bestWin = win;
+        } else if (
+          bestClosedAt < 0 &&
+          lazy.SessionStore.getLastClosedTabGroupId(win)
+        ) {
+          bestWin = win;
+        }
+      }
+      sourceWindow = bestWin;
     } else {
       sourceWindow = window;
     }
