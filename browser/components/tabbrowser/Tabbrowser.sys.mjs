@@ -1456,25 +1456,34 @@ export class Tabbrowser {
     delete state.scroll;
     delete state.formdata;
     delete state.userTypedValue;
-    let replacement = this.addTrustedTab("about:blank", {
-      createLazyBrowser: true,
-      inBackground: true,
-      pinned: !inList,
-      skipAnimation: true,
-      tabIndex: aTab._tPos + 1,
-      userContextId: aTab.userContextId,
-    });
-    lazy.SessionStore.setTabState(replacement, state);
-    replacement.setAttribute("pinned-url", url);
-    if (aTab.hasAttribute("space")) {
-      replacement.setAttribute("space", aTab.getAttribute("space"));
+    if (state.attributes && "sync-id" in state.attributes) {
+      delete state.attributes["sync-id"];
     }
+    let replacement = lazy.WindowSync.runWithSyncGuard(() => {
+      let copy = this.addTrustedTab("about:blank", {
+        createLazyBrowser: true,
+        inBackground: true,
+        pinned: !inList,
+        skipAnimation: true,
+        tabIndex: aTab._tPos + 1,
+        userContextId: aTab.userContextId,
+      });
+      lazy.SessionStore.setTabState(copy, state);
+      copy.setAttribute("pinned-url", url);
+      if (aTab.hasAttribute("space")) {
+        copy.setAttribute("space", aTab.getAttribute("space"));
+      }
+      if (inList) {
+        copy.setAttribute("pinned-list", "true");
+      }
+      return copy;
+    });
+    lazy.WindowSync.onTabRestored(this.documentGlobal, replacement);
     if (aDetached) {
       aDetached.replacement = replacement;
       aDetached.inList = inList;
     }
     if (inList) {
-      replacement.setAttribute("pinned-list", "true");
       this.moveTabBefore(replacement, aTab);
       aTab.removeAttribute("pinned-list");
       aTab.removeAttribute("pinned-url");

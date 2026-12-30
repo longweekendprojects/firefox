@@ -4109,6 +4109,9 @@ class _SessionStore {
         Math.min(tabState.index, tabState.entries.length)
       );
       tabState.pinned = false;
+      if (tabState.attributes && "sync-id" in tabState.attributes) {
+        delete tabState.attributes["sync-id"];
+      }
 
       if (inBackground === false) {
         aWindow.gBrowser.selectedTab = newTab;
@@ -4597,21 +4600,29 @@ class _SessionStore {
       state.userContextId
     );
 
+    if (state.attributes && "sync-id" in state.attributes) {
+      delete state.attributes["sync-id"];
+    }
+
     // create a new tab
     let tabbrowser = aTargetWindow.gBrowser;
-    let tab = (tabbrowser.selectedTab = tabbrowser.addTrustedTab(null, {
-      // Append the tab if we're opening into a different window,
-      tabIndex: aSource == aTargetWindow ? pos : Infinity,
-      pinned: state.pinned,
-      userContextId: state.userContextId,
-      skipLoad: true,
-      preferredRemoteType,
-      tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
-    }));
+    let tab = lazy.WindowSync.runWithSyncGuard(() => {
+      let reopened = (tabbrowser.selectedTab = tabbrowser.addTrustedTab(null, {
+        // Append the tab if we're opening into a different window,
+        tabIndex: aSource == aTargetWindow ? pos : Infinity,
+        pinned: state.pinned,
+        userContextId: state.userContextId,
+        skipLoad: true,
+        preferredRemoteType,
+        tabGroup: tabbrowser.tabGroups.find(g => g.id == state.groupId),
+      }));
 
-    // restore tab content
-    this.#restoreTab(tab, state);
-    this.#restoreSplitPane(tab, tabbrowser);
+      // restore tab content
+      this.#restoreTab(reopened, state);
+      this.#restoreSplitPane(reopened, tabbrowser);
+      return reopened;
+    });
+    lazy.WindowSync.onTabRestored(aTargetWindow, tab);
 
     // Notify of changes to closed objects.
     this.#notifyOfClosedObjectsChange();
@@ -6361,161 +6372,169 @@ class _SessionStore {
     let smoothScroll = arrowScrollbox.smoothScroll;
     arrowScrollbox.smoothScroll = false;
 
-    // We need to keep track of the initially open tabs so that they
-    // can be moved to the end of the restored tabs.
-    let initialTabs;
-    if (!overwriteTabs && firstWindow) {
-      initialTabs = Array.from(tabbrowser.tabs);
-    }
+    lazy.WindowSync.beginSessionRestore();
+    try {
+      // We need to keep track of the initially open tabs so that they
+      // can be moved to the end of the restored tabs.
+      let initialTabs;
+      if (!overwriteTabs && firstWindow) {
+        initialTabs = Array.from(tabbrowser.tabs);
+      }
 
-    // Get rid of tabs that aren't needed anymore.
-    if (overwriteTabs) {
-      for (let i = tabbrowser.browsers.length - 1; i >= 0; i--) {
-        if (!tabbrowser.tabs[i].selected) {
-          tabbrowser.removeTab(tabbrowser.tabs[i]);
+      // Get rid of tabs that aren't needed anymore.
+      if (overwriteTabs) {
+        for (let i = tabbrowser.browsers.length - 1; i >= 0; i--) {
+          if (!tabbrowser.tabs[i].selected) {
+            tabbrowser.removeTab(tabbrowser.tabs[i]);
+          }
         }
       }
-    }
 
-    let restoreTabsLazily =
-      this.#prefBranch.getBoolPref("sessionstore.restore_tabs_lazily") &&
-      this.#restore_on_demand;
+      let restoreTabsLazily =
+        this.#prefBranch.getBoolPref("sessionstore.restore_tabs_lazily") &&
+        this.#restore_on_demand;
 
-    this.#log.debug(
-      `restoreWindow, will restore ${winData.tabs.length} tabs and ${
-        winData.groups?.length ?? 0
-      } tab groups and ${winData.splitViews?.length ?? 0} splitviews, restoreTabsLazily: ${restoreTabsLazily}`
-    );
-    if (winData.tabs.length) {
-      var tabs = tabbrowser.createTabsForSessionRestore(
-        restoreTabsLazily,
-        selectTab,
-        winData.tabs,
-        winData.groups ?? [],
-        winData.splitViews ?? []
-      );
       this.#log.debug(
-        `restoreWindow, createTabsForSessionRestore returned ${tabs.length} tabs`
+        `restoreWindow, will restore ${winData.tabs.length} tabs and ${
+          winData.groups?.length ?? 0
+        } tab groups and ${winData.splitViews?.length ?? 0} splitviews, restoreTabsLazily: ${restoreTabsLazily}`
       );
-      // If restoring this window resulted in reopening any saved tab groups,
-      // we no longer need to track those saved tab groups.
-      const openTabGroupIdsInWindow = new Set(
-        tabbrowser.tabGroups.map(group => group.id)
-      );
-      const savedGroupIds = new Set(this.#savedGroups.map(group => group.id));
-      const savedGroupsToRemove = savedGroupIds.intersection(
-        openTabGroupIdsInWindow
-      );
-      if (savedGroupsToRemove.size) {
-        this.#log.warn(
-          `restoreWindow, removing ${savedGroupsToRemove.size} saved groups that are open in this window: [${[...savedGroupsToRemove].join(", ")}]`
+      if (winData.tabs.length) {
+        var tabs = tabbrowser.createTabsForSessionRestore(
+          restoreTabsLazily,
+          selectTab,
+          winData.tabs,
+          winData.groups ?? [],
+          winData.splitViews ?? []
+        );
+        this.#log.debug(
+          `restoreWindow, createTabsForSessionRestore returned ${tabs.length} tabs`
+        );
+        // If restoring this window resulted in reopening any saved tab groups,
+        // we no longer need to track those saved tab groups.
+        const openTabGroupIdsInWindow = new Set(
+          tabbrowser.tabGroups.map(group => group.id)
+        );
+        const savedGroupIds = new Set(this.#savedGroups.map(group => group.id));
+        const savedGroupsToRemove = savedGroupIds.intersection(
+          openTabGroupIdsInWindow
+        );
+        if (savedGroupsToRemove.size) {
+          this.#log.warn(
+            `restoreWindow, removing ${savedGroupsToRemove.size} saved groups that are open in this window: [${[...savedGroupsToRemove].join(", ")}]`
+          );
+        }
+        this.#savedGroups = this.#savedGroups.filter(
+          savedTabGroup => !savedGroupsToRemove.has(savedTabGroup.id)
         );
       }
-      this.#savedGroups = this.#savedGroups.filter(
-        savedTabGroup => !savedGroupsToRemove.has(savedTabGroup.id)
-      );
-    }
 
-    // Move the originally open tabs to the end.
-    if (initialTabs) {
-      let endPosition = tabbrowser.tabs.length - 1;
-      for (let i = 0; i < initialTabs.length; i++) {
-        tabbrowser.unpinTab(initialTabs[i]);
-        tabbrowser.moveTabTo(initialTabs[i], {
-          tabIndex: endPosition,
-          forceUngrouped: true,
-        });
+      // Move the originally open tabs to the end.
+      if (initialTabs) {
+        let endPosition = tabbrowser.tabs.length - 1;
+        for (let i = 0; i < initialTabs.length; i++) {
+          tabbrowser.unpinTab(initialTabs[i]);
+          tabbrowser.moveTabTo(initialTabs[i], {
+            tabIndex: endPosition,
+            forceUngrouped: true,
+          });
+        }
       }
-    }
 
-    // We want to correlate the window with data from the last session, so
-    // assign another id if we have one. Otherwise clear so we don't do
-    // anything with it.
-    this.#lastSessionWindowIds.delete(aWindow);
-    if (winData.__lastSessionWindowID) {
-      this.#lastSessionWindowIds.set(aWindow, winData.__lastSessionWindowID);
-    }
-
-    if (overwriteTabs) {
-      delete this.#windows[this.#windowIds.get(aWindow)].extData;
-    }
-
-    // Restore cookies from legacy sessions, i.e. before bug 912717.
-    lazy.SessionCookies.restore(winData.cookies || []);
-
-    if (winData.extData) {
-      if (!this.#windows[this.#windowIds.get(aWindow)].extData) {
-        this.#windows[this.#windowIds.get(aWindow)].extData = {};
+      // We want to correlate the window with data from the last session, so
+      // assign another id if we have one. Otherwise clear so we don't do
+      // anything with it.
+      this.#lastSessionWindowIds.delete(aWindow);
+      if (winData.__lastSessionWindowID) {
+        this.#lastSessionWindowIds.set(aWindow, winData.__lastSessionWindowID);
       }
-      for (var key in winData.extData) {
-        this.#windows[this.#windowIds.get(aWindow)].extData[key] =
-          winData.extData[key];
+
+      if (overwriteTabs) {
+        delete this.#windows[this.#windowIds.get(aWindow)].extData;
       }
-    }
 
-    let newClosedTabsData;
-    if (winData._closedTabs) {
-      newClosedTabsData = winData._closedTabs;
-      this.#resetClosedTabIds(newClosedTabsData, this.#windowIds.get(aWindow));
-    } else {
-      newClosedTabsData = [];
-    }
+      // Restore cookies from legacy sessions, i.e. before bug 912717.
+      lazy.SessionCookies.restore(winData.cookies || []);
 
-    let newLastClosedTabGroupCount = winData._lastClosedTabGroupCount || -1;
+      if (winData.extData) {
+        if (!this.#windows[this.#windowIds.get(aWindow)].extData) {
+          this.#windows[this.#windowIds.get(aWindow)].extData = {};
+        }
+        for (var key in winData.extData) {
+          this.#windows[this.#windowIds.get(aWindow)].extData[key] =
+            winData.extData[key];
+        }
+      }
 
-    if (overwriteTabs || firstWindow) {
-      // Overwrite existing closed tabs data when overwriteTabs=true
-      // or we're the first window to be restored.
-      this.#windows[this.#windowIds.get(aWindow)]._closedTabs =
-        newClosedTabsData;
-    } else if (this.#max_tabs_undo > 0) {
-      // We preserve tabs between sessions so we just want to filter out any previously open tabs that
-      // were added to the _closedTabs list prior to restoreLastSession
-      if (PERSIST_SESSIONS) {
-        newClosedTabsData = this.#windows[
+      let newClosedTabsData;
+      if (winData._closedTabs) {
+        newClosedTabsData = winData._closedTabs;
+        this.#resetClosedTabIds(
+          newClosedTabsData,
           this.#windowIds.get(aWindow)
-        ]._closedTabs.filter(tab => !tab.removeAfterRestore);
-      } else {
-        newClosedTabsData = newClosedTabsData.concat(
-          this.#windows[this.#windowIds.get(aWindow)]._closedTabs
         );
+      } else {
+        newClosedTabsData = [];
       }
 
-      // ... and make sure that we don't exceed the max number of closed tabs
-      // we can restore.
-      this.#windows[this.#windowIds.get(aWindow)]._closedTabs =
-        newClosedTabsData.slice(0, this.#max_tabs_undo);
-    }
-    // Because newClosedTabsData are put in first, we need to
-    // copy also the _lastClosedTabGroupCount.
-    this.#windows[this.#windowIds.get(aWindow)]._lastClosedTabGroupCount =
-      newLastClosedTabGroupCount;
+      let newLastClosedTabGroupCount = winData._lastClosedTabGroupCount || -1;
 
-    // Copy over closed tab groups from the previous session,
-    // and reset closed tab ids for tabs within each group.
-    let newClosedTabGroupsData = winData.closedGroups || [];
-    newClosedTabGroupsData.forEach(group => {
-      this.#resetClosedTabIds(group.tabs, this.#windowIds.get(aWindow));
-    });
-    this.#windows[this.#windowIds.get(aWindow)].closedGroups =
-      newClosedTabGroupsData;
-    this.#windows[this.#windowIds.get(aWindow)].lastClosedTabGroupId =
-      winData.lastClosedTabGroupId || null;
+      if (overwriteTabs || firstWindow) {
+        // Overwrite existing closed tabs data when overwriteTabs=true
+        // or we're the first window to be restored.
+        this.#windows[this.#windowIds.get(aWindow)]._closedTabs =
+          newClosedTabsData;
+      } else if (this.#max_tabs_undo > 0) {
+        // We preserve tabs between sessions so we just want to filter out any previously open tabs that
+        // were added to the _closedTabs list prior to restoreLastSession
+        if (PERSIST_SESSIONS) {
+          newClosedTabsData = this.#windows[
+            this.#windowIds.get(aWindow)
+          ]._closedTabs.filter(tab => !tab.removeAfterRestore);
+        } else {
+          newClosedTabsData = newClosedTabsData.concat(
+            this.#windows[this.#windowIds.get(aWindow)]._closedTabs
+          );
+        }
 
-    if (!this.#isWindowLoaded(aWindow)) {
-      // from now on, the data will come from the actual window
-      delete this.#statesToRestore[WINDOW_RESTORE_IDS.get(aWindow)];
-      WINDOW_RESTORE_IDS.delete(aWindow);
-      delete this.#windows[this.#windowIds.get(aWindow)]._restoring;
-    }
+        // ... and make sure that we don't exceed the max number of closed tabs
+        // we can restore.
+        this.#windows[this.#windowIds.get(aWindow)]._closedTabs =
+          newClosedTabsData.slice(0, this.#max_tabs_undo);
+      }
+      // Because newClosedTabsData are put in first, we need to
+      // copy also the _lastClosedTabGroupCount.
+      this.#windows[this.#windowIds.get(aWindow)]._lastClosedTabGroupCount =
+        newLastClosedTabGroupCount;
 
-    // Restore tabs, if any.
-    if (winData.tabs.length) {
-      this.#restoreTabs(aWindow, tabs, winData.tabs, selectTab);
-    }
+      // Copy over closed tab groups from the previous session,
+      // and reset closed tab ids for tabs within each group.
+      let newClosedTabGroupsData = winData.closedGroups || [];
+      newClosedTabGroupsData.forEach(group => {
+        this.#resetClosedTabIds(group.tabs, this.#windowIds.get(aWindow));
+      });
+      this.#windows[this.#windowIds.get(aWindow)].closedGroups =
+        newClosedTabGroupsData;
+      this.#windows[this.#windowIds.get(aWindow)].lastClosedTabGroupId =
+        winData.lastClosedTabGroupId || null;
 
-    if (lazy.WindowSync.isEnabled()) {
-      lazy.WindowSync.onSessionWindowRestored(aWindow, winData);
+      if (!this.#isWindowLoaded(aWindow)) {
+        // from now on, the data will come from the actual window
+        delete this.#statesToRestore[WINDOW_RESTORE_IDS.get(aWindow)];
+        WINDOW_RESTORE_IDS.delete(aWindow);
+        delete this.#windows[this.#windowIds.get(aWindow)]._restoring;
+      }
+
+      // Restore tabs, if any.
+      if (winData.tabs.length) {
+        this.#restoreTabs(aWindow, tabs, winData.tabs, selectTab);
+      }
+
+      if (lazy.WindowSync.isEnabled()) {
+        lazy.WindowSync.onSessionWindowRestored(aWindow, winData);
+      }
+    } finally {
+      lazy.WindowSync.endSessionRestore();
     }
 
     // set smoothScroll back to the original value
@@ -6617,14 +6636,19 @@ class _SessionStore {
     }
 
     // Then we restore data into windows.
-    for (let window of windows) {
-      let state = this.#statesToRestore[WINDOW_RESTORE_IDS.get(window)];
-      this.#restoreWindow(
-        window,
-        state.windows[0],
-        state.options || { overwriteTabs: true }
-      );
-      WINDOW_RESTORE_ZINDICES.delete(window);
+    lazy.WindowSync.beginSessionRestore();
+    try {
+      for (let window of windows) {
+        let state = this.#statesToRestore[WINDOW_RESTORE_IDS.get(window)];
+        this.#restoreWindow(
+          window,
+          state.windows[0],
+          state.options || { overwriteTabs: true }
+        );
+        WINDOW_RESTORE_ZINDICES.delete(window);
+      }
+    } finally {
+      lazy.WindowSync.endSessionRestore();
     }
     for (let resizePromise of resizePromises) {
       resizePromise.then(resizedWindow => {
@@ -8510,6 +8534,10 @@ class _SessionStore {
    *          Whether this window's data is still cached in #statesToRestore
    *          because it's not fully loaded yet
    */
+  isWindowRestoring(aWindow) {
+    return !this.#isWindowLoaded(aWindow);
+  }
+
   #isWindowLoaded(aWindow) {
     return !WINDOW_RESTORE_IDS.has(aWindow);
   }

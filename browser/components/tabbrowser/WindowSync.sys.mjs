@@ -139,6 +139,9 @@ class _WindowSync {
   #inFlightSwaps = new Set();
 
   #syncing = 0;
+  #restoringDepth = 0;
+  /** @type {Array<{ win: Window, winData: object }>} */
+  #pendingRestoredWindows = [];
   #prefObserverAdded = false;
   #canonicalNotifyTimer = null;
   #lastRemotePullAt = 0;
@@ -230,6 +233,12 @@ class _WindowSync {
       return;
     }
     if (this.#windows.has(win)) {
+      return;
+    }
+    if (
+      !fromSessionRestore &&
+      (this.#restoringDepth > 0 || lazy.SessionStore.isWindowRestoring(win))
+    ) {
       return;
     }
 
@@ -328,6 +337,83 @@ class _WindowSync {
   }
 
   /**
+   * Suppresses live tab mirroring while SessionStore restores one or more
+   * windows so intermediate tab/pin/split creation never mirrors incomplete
+   * tabs or overwrites sync-ids.
+   */
+  beginSessionRestore() {
+    this.#restoringDepth++;
+    this.#syncing++;
+  }
+
+  /**
+   * Ends a SessionStore restore batch and reconciles all restored windows once
+   * the outermost restore finishes.
+   */
+  endSessionRestore() {
+    if (this.#restoringDepth > 0) {
+      this.#restoringDepth--;
+    }
+    if (this.#syncing > 0) {
+      this.#syncing--;
+    }
+    if (this.#restoringDepth === 0 && this.#pendingRestoredWindows.length) {
+      const batch = this.#pendingRestoredWindows.splice(0);
+      this.#finalizeRestoredWindows(batch);
+    }
+  }
+
+  /**
+   * Runs `fn` with live WindowSync event mirroring paused.
+   *
+   * @template T
+   * @param {() => T} fn
+   * @returns {T}
+   */
+  runWithSyncGuard(fn) {
+    return this.#withSyncGuard(fn);
+  }
+
+  /**
+   * Mirrors a single restored tab (e.g. from undoCloseTab or
+   * detachPinnedTabForSplit) after its full state and attributes are applied.
+   *
+   * @param {Window} win
+   * @param {MozTabbrowserTab} tab
+   */
+  onTabRestored(win, tab) {
+    if (
+      !this.isEnabled() ||
+      !this.#windows.has(win) ||
+      !tab ||
+      tab.closing ||
+      isSpecialTab(tab)
+    ) {
+      return;
+    }
+    const state = this.#windowState.get(win);
+    const prev = state?.prevSelectedTab;
+    if (tab.selected && state) {
+      state.prevSelectedTab = tab;
+    }
+    if (this.isTabInScope(tab)) {
+      this.#promoteAndMirrorTab(win, tab);
+      if (tab.splitview) {
+        if (!tab.splitview.syncId) {
+          tab.splitview.syncId = generateSyncId();
+        }
+        this.#mirrorSplitView(win, tab.splitview);
+      }
+      if (tab.group) {
+        this.#onTabGrouped(win, tab.group, tab);
+      }
+    }
+    if (tab.selected) {
+      this.#syncMruSelection(win, tab, prev);
+    }
+  }
+
+  /**
    * Called after SessionStore restores a secondary window that carried a
    * `syncedView` payload or crash-recovered duplicate `sync-id` tabs.
    *
@@ -338,29 +424,169 @@ class _WindowSync {
     if (!this.isEnabled() || !this.isWindowEligible(win)) {
       return;
     }
-    if (!this.#windows.has(win)) {
-      this.registerWindow(win, { fromSessionRestore: true });
-    } else {
-      this.#reconcileRestoredWindow(win);
-    }
-
-    const view = winData?.syncedView;
-    if (!view) {
+    if (this.#restoringDepth > 0) {
+      const idx = this.#pendingRestoredWindows.findIndex(e => e.win === win);
+      if (idx >= 0) {
+        this.#pendingRestoredWindows[idx] = { win, winData };
+      } else {
+        this.#pendingRestoredWindows.push({ win, winData });
+      }
       return;
     }
-    if (view.selectedSyncId) {
-      const target = this.#findTabBySyncId(win, view.selectedSyncId);
-      if (target && !target.closing) {
-        if (view.activeSpace && win.gSpaces?.switchTo) {
-          win.gSpaces.switchTo(view.activeSpace, { tab: target });
-        } else {
-          win.gBrowser.selectedTab = target;
-        }
-        return;
+    this.#finalizeRestoredWindows([{ win, winData }]);
+  }
+
+  #finalizeRestoredWindows(batch) {
+    this.#ensurePrefObserver();
+    this.#ensureModelProvider();
+    if (!this.isEnabled()) {
+      return;
+    }
+    for (const [syncId, owner] of this.#owners) {
+      if (!owner?.isConnected || owner.closing || owner.documentGlobal?.closed) {
+        this.#owners.delete(syncId);
       }
     }
-    if (view.activeSpace && win.gSpaces?.switchTo) {
-      win.gSpaces.switchTo(view.activeSpace);
+    const entries = batch.filter(
+      ({ win }) => win && !win.closed && this.isWindowEligible(win)
+    );
+    if (!entries.length) {
+      return;
+    }
+    // Canonical (non-syncedView) windows with the most restored tabs must
+    // finalize before secondary syncedView windows so mirrors and
+    // selectedSyncId resolve against the full restored tab set.
+    entries.sort((a, b) => {
+      const aSecondary = a.winData?.syncedView ? 1 : 0;
+      const bSecondary = b.winData?.syncedView ? 1 : 0;
+      if (aSecondary != bSecondary) {
+        return aSecondary - bSecondary;
+      }
+      return (
+        (b.win.gBrowser?.tabs?.length || 0) -
+        (a.win.gBrowser?.tabs?.length || 0)
+      );
+    });
+
+    const unfinalized = new Set(entries.map(e => e.win));
+    const pendingOwnership = [];
+
+    for (const { win, winData } of entries) {
+      unfinalized.delete(win);
+      const view = winData?.syncedView || null;
+      const placeholderTabs = view
+        ? [...win.gBrowser.tabs].filter(
+            t =>
+              !t.closing &&
+              !isSpecialTab(t) &&
+              !t.hasAttribute(SYNC_ID_ATTR) &&
+              !isPinnedItem(t) &&
+              !t.group &&
+              !t.splitview &&
+              isBlankURI(getTabURL(t))
+          )
+        : [];
+
+      if (!this.#windows.has(win)) {
+        this.#attachWindow(win);
+      }
+      const sourceWin = this.#pickCanonicalWindow(win, unfinalized);
+      if (!sourceWin) {
+        this.#assignInitialIds(win);
+        win.gSpaces?.syncVisibility?.();
+        const state = this.#windowState.get(win);
+        if (state) {
+          state.prevSelectedTab = win.gBrowser.selectedTab;
+        }
+        continue;
+      }
+
+      if (view) {
+        this.#assignInitialIds(sourceWin);
+        let target = null;
+        this.#withSyncGuard(() => {
+          this.#syncMissingTabsFrom(win, sourceWin);
+          const wantedSyncId =
+            view.selectedSyncId ||
+            sourceWin.gBrowser.selectedTab?.getAttribute(SYNC_ID_ATTR) ||
+            null;
+          if (wantedSyncId) {
+            const candidate = this.#findTabBySyncId(win, wantedSyncId);
+            if (candidate && !candidate.closing) {
+              target = candidate;
+            }
+          }
+          if (target) {
+            const unit = target.splitview?.tabs ?? [target];
+            for (const t of unit) {
+              t._windowSyncSwapping = true;
+            }
+            try {
+              if (view.activeSpace && win.gSpaces?.switchTo) {
+                win.gSpaces.switchTo(view.activeSpace, { tab: target });
+              }
+              if (win.gBrowser.selectedTab !== target) {
+                win.gBrowser.selectedTab = target;
+              }
+              for (const placeholder of placeholderTabs) {
+                if (
+                  placeholder !== target &&
+                  placeholder.isConnected &&
+                  !placeholder.closing &&
+                  win.gBrowser.tabs.length > 1
+                ) {
+                  win.gBrowser.removeTab(placeholder, {
+                    animate: false,
+                    skipPermitUnload: true,
+                  });
+                }
+              }
+              win.gSpaces?.syncVisibility?.();
+            } finally {
+              for (const t of unit) {
+                t._windowSyncSwapping = false;
+              }
+            }
+            const state = this.#windowState.get(win);
+            if (state) {
+              state.prevSelectedTab = target;
+            }
+          } else if (view.activeSpace && win.gSpaces?.switchTo) {
+            win.gSpaces.switchTo(view.activeSpace);
+          }
+          this.#refreshCtrlTabOrder(win);
+        });
+        if (target?.isConnected && !target.closing) {
+          pendingOwnership.push({ win, target });
+        }
+      } else {
+        this.#reconcileRestoredWindow(win, sourceWin);
+        const state = this.#windowState.get(win);
+        if (state) {
+          state.prevSelectedTab = win.gBrowser.selectedTab;
+        }
+        const selected = win.gBrowser.selectedTab;
+        if (selected?.hasAttribute(MIRROR_ATTR)) {
+          pendingOwnership.push({ win, target: selected });
+        }
+      }
+    }
+
+    const topWin = lazy.BrowserWindowTracker.getTopWindow({ private: false });
+    for (const { win, target } of pendingOwnership) {
+      if (
+        win.closed ||
+        !target?.isConnected ||
+        target.closing ||
+        !isTabVisibleInWindow(target)
+      ) {
+        continue;
+      }
+      const syncId = target.getAttribute(SYNC_ID_ATTR);
+      const ownerTab = syncId ? this.#getLiveOwner(syncId) : null;
+      if (!ownerTab || !isTabVisibleInWindow(ownerTab) || win === topWin) {
+        this.#ensureOwnership(win, target);
+      }
     }
   }
 
@@ -780,14 +1006,19 @@ class _WindowSync {
     );
   }
 
-  #pickCanonicalWindow(excludeWin = null) {
+  #pickCanonicalWindow(excludeWin = null, excludeSet = null) {
     for (const win of lazy.BrowserWindowTracker.orderedWindows) {
-      if (win !== excludeWin && this.#windows.has(win) && !win.closed) {
+      if (
+        win !== excludeWin &&
+        !excludeSet?.has(win) &&
+        this.#windows.has(win) &&
+        !win.closed
+      ) {
         return win;
       }
     }
     for (const win of this.#windows) {
-      if (win !== excludeWin && !win.closed) {
+      if (win !== excludeWin && !excludeSet?.has(win) && !win.closed) {
         return win;
       }
     }
@@ -1052,8 +1283,8 @@ class _WindowSync {
     }
   }
 
-  #reconcileRestoredWindow(win) {
-    const sourceWin = this.#pickCanonicalWindow(win);
+  #reconcileRestoredWindow(win, explicitSourceWin = null) {
+    const sourceWin = explicitSourceWin || this.#pickCanonicalWindow(win);
     if (!sourceWin) {
       this.#assignInitialIds(win);
       return;
@@ -1069,10 +1300,19 @@ class _WindowSync {
         const existing = this.#findTabBySyncId(sourceWin, syncId);
         if (existing) {
           // Turn this restored duplicate into a lazy mirror unless it is selected.
-          if (!isTabVisibleInWindow(tab) && tab.linkedPanel) {
+          if (!isTabVisibleInWindow(tab)) {
             tab._windowSyncURL = getTabURL(tab);
             tab.setAttribute(MIRROR_ATTR, "true");
-            win.gBrowser.demoteBrowserToLazy(tab);
+            if (tab.linkedPanel) {
+              win.gBrowser.demoteBrowserToLazy(tab);
+            }
+          } else if (tab.linkedPanel && !isTabVisibleInWindow(existing)) {
+            existing._windowSyncURL = getTabURL(existing);
+            existing.setAttribute(MIRROR_ATTR, "true");
+            if (existing.linkedPanel) {
+              sourceWin.gBrowser.demoteBrowserToLazy(existing);
+            }
+            this.#owners.set(syncId, tab);
           }
         } else if (tab.linkedPanel && !tab.hasAttribute(MIRROR_ATTR)) {
           this.#owners.set(syncId, tab);

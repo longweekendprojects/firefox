@@ -9,6 +9,16 @@ const { WindowSync } = ChromeUtils.importESModule(
 
 const PAGE_A = "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/dummy_page.html?s1";
 const PAGE_B = "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/dummy_page.html?s2";
+const PAGE_C = "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/dummy_page.html?s3";
+const PAGE_D = "https://example.com/browser/browser/components/tabbrowser/test/browser/tabs/dummy_page.html?s4";
+
+async function setBrowserStateAndWait(state) {
+  const restored = TestUtils.topicObserved("sessionstore-browser-state-restored");
+  SessionStore.setBrowserState(
+    typeof state == "string" ? state : JSON.stringify(state)
+  );
+  await restored;
+}
 
 add_setup(async function () {
   await SpecialPowers.pushPrefEnv({
@@ -104,4 +114,219 @@ add_task(async function test_closing_window_hands_off_live_pages_and_deduplicate
 
   BrowserTestUtils.removeTab(tabA);
   BrowserTestUtils.removeTab(tabBInWin1);
+});
+
+add_task(async function test_multi_window_session_restore_no_duplicates() {
+  await SpecialPowers.pushPrefEnv({
+    set: [
+      [
+        "browser.spaces.list",
+        JSON.stringify([
+          { id: "space-1", name: "Work", icon: "briefcase", color: "blue" },
+          { id: "default", name: "Personal", icon: "circle", color: "purple" },
+        ]),
+      ],
+      ["browser.spaces.active", "space-1"],
+      ["browser.tabs.insertAtStart", true],
+      ["browser.tabs.splitview.hasUsed", true],
+    ],
+  });
+
+  const backupState = SessionStore.getBrowserState();
+  const makeCanonicalWinData = () => ({
+    zIndex: 2,
+    selected: 5,
+    tabs: [
+      {
+        entries: [{ url: PAGE_A, title: "Pin 1" }],
+        index: 1,
+        pinned: true,
+        attributes: { space: "space-1", "sync-id": "sync-pin-1" },
+      },
+      {
+        entries: [{ url: PAGE_B, title: "Pin 2" }],
+        index: 1,
+        pinned: true,
+        attributes: { space: "default", "sync-id": "sync-pin-2" },
+      },
+      {
+        entries: [{ url: PAGE_C, title: "Pin 3" }],
+        index: 1,
+        pinned: true,
+        attributes: { "sync-id": "sync-pin-3" },
+      },
+      {
+        entries: [{ url: PAGE_A, title: "Pinned List 1" }],
+        index: 1,
+        attributes: {
+          space: "space-1",
+          "pinned-list": "true",
+          "pinned-url": PAGE_A,
+          "sync-id": "sync-pl-1",
+        },
+      },
+      {
+        entries: [{ url: PAGE_B, title: "Regular 1" }],
+        index: 1,
+        attributes: { space: "space-1", "sync-id": "sync-reg-1" },
+      },
+      {
+        entries: [{ url: PAGE_C, title: "Split 1" }],
+        index: 1,
+        splitViewId: 10,
+        attributes: { space: "space-1", "sync-id": "sync-sp-1" },
+      },
+      {
+        entries: [{ url: PAGE_D, title: "Split 2" }],
+        index: 1,
+        splitViewId: 10,
+        attributes: { space: "space-1", "sync-id": "sync-sp-2" },
+      },
+    ],
+    splitViews: [{ id: 10, numberOfTabs: 2, syncId: "sync-sv-10" }],
+  });
+
+  try {
+    const restoreState = {
+      windows: [
+        makeCanonicalWinData(),
+        {
+          zIndex: 1,
+          selected: 1,
+          tabs: [
+            {
+              entries: [{ url: "about:newtab" }],
+              index: 1,
+              attributes: { space: "space-1" },
+            },
+          ],
+          syncedView: {
+            activeSpace: "space-1",
+            selectedSyncId: "sync-reg-1",
+            scope: "all",
+          },
+        },
+      ],
+    };
+
+    await setBrowserStateAndWait(restoreState);
+
+    const wins = BrowserWindowTracker.orderedWindows.filter(
+      w => !w.closed && WindowSync.isSyncedWindow(w)
+    );
+    Assert.equal(wins.length, 2, "Two synced windows restored");
+
+    for (const [idx, win] of wins.entries()) {
+      const pinned = win.gBrowser.tabs.filter(t => t.pinned);
+      const unpinned = win.gBrowser.tabs.filter(t => !t.pinned);
+      info(
+        `Window ${idx}: total=${win.gBrowser.tabs.length}, pinned=${pinned.length}, unpinned=${unpinned.length}, syncIds=${win.gBrowser.tabs.map(t => `${t.pinned ? "P:" : ""}${t.getAttribute("sync-id") || "NONE"}(${t.label})`).join(", ")}`
+      );
+      Assert.equal(
+        pinned.length,
+        3,
+        `Window ${idx} has exactly 3 pinned tabs (no duplicates)`
+      );
+      Assert.equal(
+        unpinned.length,
+        4,
+        `Window ${idx} has exactly 4 unpinned tabs (no duplicates or leftover placeholder)`
+      );
+      Assert.equal(
+        win.gBrowser.splitViews.length,
+        1,
+        `Window ${idx} has exactly 1 split view`
+      );
+    }
+
+    // Close the secondary window before restoring legacy overlap state.
+    for (const w of wins) {
+      if (w !== window) {
+        await BrowserTestUtils.closeWindow(w);
+      }
+    }
+
+    // Legacy / crash-recovered 2-window restore where secondary window has
+    // overlapping tabs (no syncedView) and lower zIndex (restores first).
+    const legacyState = {
+      windows: [
+        makeCanonicalWinData(),
+        {
+          zIndex: 1,
+          selected: 1,
+          tabs: [
+            {
+              entries: [{ url: PAGE_B, title: "Regular 1" }],
+              index: 1,
+              attributes: { space: "space-1", "sync-id": "sync-reg-1" },
+            },
+          ],
+        },
+      ],
+    };
+
+    await setBrowserStateAndWait(legacyState);
+    const legacyWins = BrowserWindowTracker.orderedWindows.filter(
+      w => !w.closed && WindowSync.isSyncedWindow(w)
+    );
+    Assert.equal(legacyWins.length, 2, "Two synced windows restored (legacy)");
+    for (const [idx, win] of legacyWins.entries()) {
+      const pinned = win.gBrowser.tabs.filter(t => t.pinned);
+      const unpinned = win.gBrowser.tabs.filter(t => !t.pinned);
+      Assert.equal(
+        pinned.length,
+        3,
+        `Legacy window ${idx} has exactly 3 pinned tabs`
+      );
+      Assert.equal(
+        unpinned.length,
+        4,
+        `Legacy window ${idx} has exactly 4 unpinned tabs`
+      );
+      Assert.equal(
+        win.gBrowser.splitViews.length,
+        1,
+        `Legacy window ${idx} has exactly 1 split view`
+      );
+    }
+
+    // Undo-closing a pinned tab with two synced windows open must not create
+    // blank duplicate pinned tabs and must mirror the reopened tab cleanly.
+    const primaryWin = window;
+    const secondaryWin = legacyWins.find(w => w !== window);
+    const pinToClose = primaryWin.gBrowser.tabs.find(
+      t => t.getAttribute("sync-id") == "sync-pin-1"
+    );
+    Assert.ok(pinToClose?.pinned, "Found pinned tab to close");
+    BrowserTestUtils.removeTab(pinToClose);
+    await TestUtils.waitForCondition(
+      () => secondaryWin.gBrowser.tabs.filter(t => t.pinned).length == 2,
+      "Closing pinned tab removed mirror in secondary window"
+    );
+
+    SessionStore.undoCloseTab(primaryWin, 0);
+    await TestUtils.waitForCondition(
+      () => secondaryWin.gBrowser.tabs.filter(t => t.pinned).length == 3,
+      "Undo-closed pinned tab mirrored back into secondary window"
+    );
+    Assert.equal(
+      primaryWin.gBrowser.tabs.filter(t => t.pinned).length,
+      3,
+      "Primary window has exactly 3 pinned tabs after undoCloseTab"
+    );
+    Assert.equal(
+      secondaryWin.gBrowser.tabs.filter(t => t.pinned).length,
+      3,
+      "Secondary window has exactly 3 pinned tabs after undoCloseTab"
+    );
+
+    for (const w of legacyWins) {
+      if (w !== window) {
+        await BrowserTestUtils.closeWindow(w);
+      }
+    }
+  } finally {
+    await setBrowserStateAndWait(backupState);
+    await SpecialPowers.popPrefEnv();
+  }
 });
