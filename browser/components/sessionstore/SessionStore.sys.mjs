@@ -5948,9 +5948,7 @@ class _SessionStore {
         windowById.set(winId, win);
       }
     }
-    let hasMultipleSyncedWindows =
-      lazy.WindowSync.isEnabled() &&
-      lazy.WindowSync.getSyncedWindows().length > 1;
+    let shouldCopySyncedWindow = lazy.WindowSync.isEnabled();
     for (ix in this.#windows) {
       if (
         this.#windows[ix]._restoring ||
@@ -5962,7 +5960,7 @@ class _SessionStore {
       }
       let win = windowById.get(ix);
       let entry =
-        hasMultipleSyncedWindows && win && lazy.WindowSync.isSyncedWindow(win)
+        shouldCopySyncedWindow && win && lazy.WindowSync.isSyncedWindow(win)
           ? {
               ...this.#windows[ix],
               tabs: this.#windows[ix].tabs ? [...this.#windows[ix].tabs] : [],
@@ -6043,7 +6041,7 @@ class _SessionStore {
       global: this.#globalState.getState(),
     };
 
-    if (hasMultipleSyncedWindows) {
+    if (shouldCopySyncedWindow) {
       lazy.WindowSync.prepareSessionStateForSave(state, winDataToWindow);
     }
 

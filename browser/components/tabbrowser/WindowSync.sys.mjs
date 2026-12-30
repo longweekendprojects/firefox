@@ -6,6 +6,7 @@ const lazy = {};
 
 ChromeUtils.defineESModuleGetters(lazy, {
   BrowserWindowTracker: "resource:///modules/BrowserWindowTracker.sys.mjs",
+  E10SUtils: "resource://gre/modules/E10SUtils.sys.mjs",
   PrivateBrowsingUtils: "resource://gre/modules/PrivateBrowsingUtils.sys.mjs",
   SessionStore:
     "moz-src:///browser/components/sessionstore/SessionStore.sys.mjs",
@@ -147,6 +148,8 @@ class _WindowSync {
   #lastRemotePullAt = 0;
   #lastMruTimestamp = 0;
   #modelProviderWired = false;
+  #sessionRestored = false;
+  #sessionRestoreTracked = false;
 
   isEnabled() {
     return Services.prefs.getBoolPref(PREF_ENABLED, true);
@@ -774,6 +777,23 @@ class _WindowSync {
   }
 
   /**
+   * Returns true once initial SessionStore startup restore has finished, no
+   * restore batch is active, and a canonical synced window is ready.
+   *
+   * @returns {boolean}
+   */
+  isReadyForCrossMachineSync() {
+    if (!this.#sessionRestored || this.#restoringDepth > 0) {
+      return false;
+    }
+    const canonical = this.#pickCanonicalWindow();
+    if (!canonical || lazy.SessionStore.isWindowRestoring(canonical)) {
+      return false;
+    }
+    return true;
+  }
+
+  /**
    * Applies incoming cross-machine sync records to all open synced windows.
    *
    * @param {object[]} records
@@ -782,6 +802,7 @@ class _WindowSync {
   applyRemoteBatch(records) {
     this.#ensureModelProvider();
     const wins = this.getSyncedWindows();
+    const canonicalWin = this.#pickCanonicalWindow();
     const applier = {
       applySpaces: spaces => {
         Services.prefs.setStringPref(
@@ -842,6 +863,8 @@ class _WindowSync {
         this.#withSyncGuard(() => {
           for (const win of wins) {
             let tab = this.#findTabBySyncId(win, data.syncId);
+            const isNew = !tab;
+            const prevURL = tab ? getTabURL(tab) : null;
             if (!tab) {
               tab = win.gBrowser.addTrustedTab("about:blank", {
                 windowSyncMirror: true,
@@ -886,6 +909,56 @@ class _WindowSync {
               tab.setAttribute("space", data.spaceId);
             }
             tab._windowSyncGroupId = data.groupId || null;
+            if (
+              win === canonicalWin &&
+              tab.hasAttribute(MIRROR_ATTR) &&
+              !this.#getLiveOwner(data.syncId) &&
+              data.url &&
+              !isBlankURI(data.url) &&
+              (isNew || prevURL != data.url)
+            ) {
+              const attributes = { [SYNC_ID_ATTR]: data.syncId };
+              if (data.spaceId) {
+                attributes.space = data.spaceId;
+              }
+              if (data.customLabel) {
+                attributes["custom-label"] = data.customLabel;
+              }
+              if (data.pinnedList) {
+                attributes["pinned-list"] = "true";
+              }
+              if (data.pinnedUrl) {
+                attributes["pinned-url"] = data.pinnedUrl;
+              }
+              try {
+                lazy.SessionStore.setTabState(tab, {
+                  entries: [
+                    {
+                      url: data.url,
+                      title: data.title || "",
+                      triggeringPrincipal_base64:
+                        lazy.E10SUtils.serializePrincipal(
+                          Services.scriptSecurityManager.getSystemPrincipal()
+                        ),
+                    },
+                  ],
+                  index: 1,
+                  pinned: Boolean(data.pinned),
+                  userContextId: data.userContextId || 0,
+                  attributes,
+                });
+                if (!tab.selected) {
+                  tab.setAttribute(MIRROR_ATTR, "true");
+                }
+                tab._windowSyncURL = data.url;
+                if (data.title) {
+                  tab.label = data.title;
+                }
+                if (data.customLabel) {
+                  win.gBrowser.applyCustomTabLabel?.(tab);
+                }
+              } catch {}
+            }
             win.gSpaces?.syncVisibility?.();
           }
         });
@@ -959,12 +1032,19 @@ class _WindowSync {
   }
 
   #ensureModelProvider() {
+    if (!this.#sessionRestoreTracked) {
+      this.#sessionRestoreTracked = true;
+      lazy.SessionStore.promiseAllWindowsRestored.then(() => {
+        this.#sessionRestored = true;
+      });
+    }
     if (this.#modelProviderWired) {
       return;
     }
     this.#modelProviderWired = true;
-    lazy.WindowSyncModel.setProvider(scope =>
-      this.collectCanonicalState(scope)
+    lazy.WindowSyncModel.setProvider(
+      scope => this.collectCanonicalState(scope),
+      { isReady: () => this.isReadyForCrossMachineSync() }
     );
   }
 
@@ -1984,6 +2064,15 @@ class _WindowSync {
   }
 
   #materializeUnownedMirror(win, targetTab, syncId) {
+    if (targetTab.hasAttribute("pending")) {
+      this.#withSyncGuard(() => {
+        lazy.WindowSyncSnapshot.clear(targetTab);
+        targetTab.removeAttribute(MIRROR_ATTR);
+        this.#owners.set(syncId, targetTab);
+      });
+      return;
+    }
+
     let pendingSibling = null;
     for (const otherWin of this.#windows) {
       if (otherWin === win || otherWin.closed) {
@@ -2512,6 +2601,30 @@ class _WindowSync {
           }
           canonicalWinData.tabs[i] = liveState;
         } catch {}
+      } else if (!owner) {
+        const hasRealEntry = tabData.entries?.some(
+          e => e?.url && !isBlankURI(e.url)
+        );
+        if (!hasRealEntry) {
+          const domTab = this.#findTabBySyncId(canonicalWin, syncId);
+          const url = domTab ? getTabURL(domTab) : null;
+          if (url && !isBlankURI(url)) {
+            canonicalWinData.tabs[i] = {
+              ...tabData,
+              entries: [
+                {
+                  url,
+                  title: domTab.label || "",
+                  triggeringPrincipal_base64:
+                    lazy.E10SUtils.serializePrincipal(
+                      Services.scriptSecurityManager.getSystemPrincipal()
+                    ),
+                },
+              ],
+              index: 1,
+            };
+          }
+        }
       }
     }
   }

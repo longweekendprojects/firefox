@@ -116,7 +116,14 @@ WindowSyncEngine.prototype = {
   syncPriority: 8,
   allowSkippedRecord: true,
 
+  shouldSkipSync() {
+    return !lazy.WindowSyncModel.isReady();
+  },
+
   async getChangedIDs() {
+    if (!lazy.WindowSyncModel.isReady()) {
+      return {};
+    }
     lazy.WindowSyncModel.invalidate();
     return lazy.WindowSyncModel.computeChangedIDs();
   },

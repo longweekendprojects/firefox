@@ -91,6 +91,22 @@ add_task(async function test_windowsync_engine_upload_and_download() {
       incomingApplied.some(r => r.id == "tab_remote-2"),
       "Second machine record downloaded and handed to WindowSync.applyRemoteBatch"
     );
+
+    // 3. When the provider reports not ready (e.g. startup before SessionStore
+    //    finishes restoring), sync must skip and never emit tombstones.
+    WindowSyncModel.setProvider(
+      () => ({ spaces: [], tabs: [], groups: [], splitViews: [] }),
+      { isReady: () => false }
+    );
+    Assert.ok(
+      engine.shouldSkipSync(),
+      "Engine skips sync while provider is not ready"
+    );
+    Assert.deepEqual(
+      await engine.getChangedIDs(),
+      {},
+      "No tombstones emitted while provider is not ready"
+    );
   } finally {
     WindowSyncModel.setProvider(null);
     Services.prefs.clearUserPref("browser.windowSync.crossMachineScope");

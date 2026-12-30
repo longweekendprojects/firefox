@@ -330,3 +330,78 @@ add_task(async function test_multi_window_session_restore_no_duplicates() {
     await SpecialPowers.popPrefEnv();
   }
 });
+
+add_task(async function test_remote_mirror_tabs_survive_session_restore() {
+  const { WindowSyncModel } = ChromeUtils.importESModule(
+    "moz-src:///browser/components/tabbrowser/WindowSyncModel.sys.mjs"
+  );
+  const backupState = SessionStore.getBrowserState();
+  WindowSyncModel.resetForTesting();
+  await SpecialPowers.pushPrefEnv({
+    set: [["browser.windowSync.crossMachineScope", "all"]],
+  });
+
+  try {
+    const failed = WindowSync.applyRemoteBatch([
+      {
+        id: "tab_remote-persist-1",
+        cleartext: {
+          id: "tab_remote-persist-1",
+          kind: "tab",
+          syncId: "remote-persist-1",
+          url: PAGE_A,
+          title: "Remote Persist",
+          pinned: false,
+          pinnedList: false,
+          pinnedUrl: "",
+          customLabel: "",
+          spaceId: "default",
+          container: null,
+          groupId: null,
+          splitSyncId: null,
+          order: 1000,
+        },
+      },
+    ]);
+    Assert.deepEqual(failed, [], "Remote mirror tab applied cleanly");
+
+    const saved = JSON.parse(SessionStore.getBrowserState());
+    const savedTab = saved.windows
+      .flatMap(w => w.tabs || [])
+      .find(t => t.attributes?.["sync-id"] == "remote-persist-1");
+    Assert.ok(savedTab, "Remote mirror tab persisted in SessionStore state");
+    Assert.equal(
+      savedTab.entries?.[0]?.url,
+      PAGE_A,
+      "Persisted remote mirror tab keeps its real URL instead of about:blank"
+    );
+
+    // Simulate a full browser restart by restoring the saved session state.
+    await setBrowserStateAndWait(saved);
+    const restoredTab = gBrowser.tabs.find(
+      t => t.getAttribute("sync-id") == "remote-persist-1"
+    );
+    Assert.ok(restoredTab, "Remote mirror tab restored after restart");
+
+    WindowSyncModel.invalidate();
+    Assert.equal(
+      WindowSyncModel.projectRecord("tab_remote-persist-1")?.url,
+      PAGE_A,
+      "Restored remote mirror tab still projects with its real URL"
+    );
+    const changed = WindowSyncModel.computeChangedIDs();
+    Assert.ok(
+      WindowSyncModel.projectRecord("tab_remote-persist-1") !== null,
+      "Restored remote mirror tab never projects as a deletion tombstone"
+    );
+    Assert.ok(
+      !("tab_remote-persist-1" in changed) ||
+        WindowSyncModel.projectRecord("tab_remote-persist-1")?.url == PAGE_A,
+      "Restored remote mirror tab does not queue a tombstone deletion"
+    );
+  } finally {
+    await setBrowserStateAndWait(backupState);
+    Services.prefs.clearUserPref("browser.windowSync.lastUploadedHashes");
+    await SpecialPowers.popPrefEnv();
+  }
+});

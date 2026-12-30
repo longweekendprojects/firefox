@@ -122,6 +122,9 @@ class _WindowSyncModel {
   /** @type {(() => { spaces?: object[], tabs: object[], groups: object[], splitViews: object[] }) | null} */
   #provider = null;
 
+  /** @type {(() => boolean) | null} */
+  #isReady = null;
+
   /** @type {boolean} */
   #loadedHashes = false;
 
@@ -148,10 +151,23 @@ class _WindowSyncModel {
    * test double in xpcshell).
    *
    * @param {(() => object) | null} provider
+   * @param {{ isReady?: (() => boolean) | null }} [options]
    */
-  setProvider(provider) {
+  setProvider(provider, { isReady = null } = {}) {
     this.#provider = provider;
+    this.#isReady = isReady;
     this.invalidate();
+  }
+
+  /**
+   * Returns false while the provider is not yet ready (for example, while
+   * SessionStore is still restoring windows at startup) so sync skips uploads
+   * and never emits spurious tombstones.
+   *
+   * @returns {boolean}
+   */
+  isReady() {
+    return this.#isReady ? Boolean(this.#isReady()) : true;
   }
 
   invalidate() {
@@ -324,6 +340,9 @@ class _WindowSyncModel {
    * @returns {Record<string, number>}
    */
   computeChangedIDs() {
+    if (!this.isReady()) {
+      return {};
+    }
     const current = this.#getCurrentProjection();
     const changed = {};
     const nowSec = Math.floor(Date.now() / 1000);
