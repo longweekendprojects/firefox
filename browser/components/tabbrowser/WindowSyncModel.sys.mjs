@@ -183,7 +183,7 @@ class _WindowSyncModel {
         continue;
       }
       const id = `sp_${sanitizeId(s.id)}`;
-      records.set(id, {
+      const record = {
         id,
         kind: "space",
         spaceId: s.id,
@@ -193,7 +193,11 @@ class _WindowSyncModel {
         order: (i + 1) * ORDER_STEP,
         container: describeContainer(s.userContextId),
         updatedAt: now,
-      });
+      };
+      if (s.emoji) {
+        record.emoji = s.emoji;
+      }
+      records.set(id, record);
     }
 
     const includedTabIds = new Set();
@@ -419,19 +423,29 @@ class _WindowSyncModel {
     if (spaces.length || deletions.some(id => id.startsWith("sp_"))) {
       try {
         const currentSpaces = readLocalSpaces();
-        const byId = new Map(currentSpaces.map(s => [s.id, { ...s }]));
+        const entries = new Map();
+        for (let i = 0; i < currentSpaces.length; i++) {
+          const s = currentSpaces[i];
+          entries.set(s.id, {
+            space: { ...s },
+            order: (i + 1) * ORDER_STEP,
+            incoming: false,
+            tieIndex: i,
+          });
+        }
         for (const id of deletions) {
           if (id.startsWith("sp_")) {
             const target = id.slice(3);
-            for (const key of [...byId.keys()]) {
-              if (sanitizeId(key) == target && byId.size > 1) {
-                byId.delete(key);
+            for (const key of [...entries.keys()]) {
+              if (sanitizeId(key) == target && entries.size > 1) {
+                entries.delete(key);
               }
             }
             this.#lastUploaded.delete(id);
           }
         }
-        for (const { recId, data } of spaces) {
+        for (let i = 0; i < spaces.length; i++) {
+          const { recId, data } = spaces[i];
           const userContextId = resolveContainerId(data.container);
           const next = {
             id: data.spaceId,
@@ -439,13 +453,35 @@ class _WindowSyncModel {
             icon: data.icon || "circle",
             color: data.color || "blue",
           };
+          if (data.emoji) {
+            next.emoji = data.emoji;
+          }
           if (userContextId) {
             next.userContextId = userContextId;
           }
-          byId.set(data.spaceId, next);
+          const order =
+            typeof data.order == "number" && Number.isFinite(data.order)
+              ? data.order
+              : (entries.size + 1) * ORDER_STEP;
+          entries.set(data.spaceId, {
+            space: next,
+            order,
+            incoming: true,
+            tieIndex: i,
+          });
           this.#lastUploaded.set(recId, stableStringify(data));
         }
-        const merged = [...byId.values()];
+        const merged = [...entries.values()]
+          .sort((a, b) => {
+            if (a.order != b.order) {
+              return a.order - b.order;
+            }
+            if (a.incoming != b.incoming) {
+              return a.incoming ? -1 : 1;
+            }
+            return a.tieIndex - b.tieIndex;
+          })
+          .map(e => e.space);
         if (merged.length) {
           if (applier?.applySpaces) {
             applier.applySpaces(merged);

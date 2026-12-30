@@ -221,3 +221,169 @@ add_task(function test_diff_upload_tombstones_and_no_echo() {
   Services.prefs.clearUserPref("browser.windowSync.crossMachineScope");
   Services.prefs.clearUserPref("browser.windowSync.lastUploadedHashes");
 });
+
+add_task(function test_incoming_spaces_preserve_synced_order_and_emoji() {
+  WindowSyncModel.resetForTesting();
+  Services.prefs.setStringPref("browser.windowSync.crossMachineScope", "all");
+
+  // 1. Initial merge: local [Personal, test] + remote [Aviary (1000), Personal (2000)]
+  //    must converge to [Aviary, Personal, test], not [Personal, test, Aviary].
+  let localSpaces = [
+    { id: "default", name: "Personal", icon: "circle", color: "pink" },
+    { id: "test-id", name: "test", icon: "fingerprint", color: "gray" },
+  ];
+  Services.prefs.setStringPref("browser.spaces.list", JSON.stringify(localSpaces));
+  WindowSyncModel.setProvider(() => ({
+    spaces: localSpaces,
+    tabs: [],
+    groups: [],
+    splitViews: [],
+  }));
+
+  const applySpaces = merged => {
+    localSpaces = merged;
+    Services.prefs.setStringPref("browser.spaces.list", JSON.stringify(merged));
+  };
+
+  let failed = WindowSyncModel.applyIncomingRecords(
+    [
+      {
+        id: "sp_default",
+        cleartext: {
+          id: "sp_default",
+          kind: "space",
+          spaceId: "default",
+          name: "Personal",
+          icon: "fingerprint",
+          color: "purple",
+          order: 2000,
+          container: null,
+        },
+      },
+      {
+        id: "sp_aviary-id",
+        cleartext: {
+          id: "sp_aviary-id",
+          kind: "space",
+          spaceId: "aviary-id",
+          name: "Aviary",
+          icon: "briefcase",
+          color: "blue",
+          emoji: "\u{1F426}",
+          order: 1000,
+          container: null,
+        },
+      },
+    ],
+    { applySpaces }
+  );
+  Assert.deepEqual(failed, [], "Initial space merge succeeded");
+  Assert.deepEqual(
+    localSpaces.map(s => s.id),
+    ["aviary-id", "default", "test-id"],
+    "Merged spaces follow remote order with local-only space placed after"
+  );
+  Assert.equal(localSpaces[0].emoji, "\u{1F426}", "Space emoji preserved on apply");
+
+  const projectedAfterMerge = WindowSyncModel.projectRecord("sp_aviary-id");
+  Assert.equal(
+    projectedAfterMerge.emoji,
+    "\u{1F426}",
+    "Space emoji preserved on projection"
+  );
+
+  // Only the local-only test space should be pending upload; Aviary and Personal
+  // must not echo back.
+  const changedAfterMerge = WindowSyncModel.computeChangedIDs();
+  Assert.deepEqual(
+    Object.keys(changedAfterMerge),
+    ["sp_test-id"],
+    "Only local-only space queued for upload after ordered merge"
+  );
+
+  // 2. Partial reorder: remote swaps Personal (2000) and test (3000).
+  WindowSyncModel.markUploaded(["sp_test-id"]);
+  failed = WindowSyncModel.applyIncomingRecords(
+    [
+      {
+        id: "sp_test-id",
+        cleartext: {
+          id: "sp_test-id",
+          kind: "space",
+          spaceId: "test-id",
+          name: "test",
+          icon: "fingerprint",
+          color: "gray",
+          order: 2000,
+          container: null,
+        },
+      },
+      {
+        id: "sp_default",
+        cleartext: {
+          id: "sp_default",
+          kind: "space",
+          spaceId: "default",
+          name: "Personal",
+          icon: "fingerprint",
+          color: "purple",
+          order: 3000,
+          container: null,
+        },
+      },
+    ],
+    { applySpaces }
+  );
+  Assert.deepEqual(failed, [], "Partial space reorder succeeded");
+  Assert.deepEqual(
+    localSpaces.map(s => s.id),
+    ["aviary-id", "test-id", "default"],
+    "Partial reorder preserves untouched first space and reorders remaining"
+  );
+
+  // 3. Remote delete of test-id + full reorder back to [default, aviary-id].
+  failed = WindowSyncModel.applyIncomingRecords(
+    [
+      { id: "sp_test-id", deleted: true },
+      {
+        id: "sp_default",
+        cleartext: {
+          id: "sp_default",
+          kind: "space",
+          spaceId: "default",
+          name: "Personal",
+          icon: "fingerprint",
+          color: "purple",
+          order: 1000,
+          container: null,
+        },
+      },
+      {
+        id: "sp_aviary-id",
+        cleartext: {
+          id: "sp_aviary-id",
+          kind: "space",
+          spaceId: "aviary-id",
+          name: "Aviary",
+          icon: "briefcase",
+          color: "blue",
+          emoji: "\u{1F426}",
+          order: 2000,
+          container: null,
+        },
+      },
+    ],
+    { applySpaces }
+  );
+  Assert.deepEqual(failed, [], "Space deletion and reorder succeeded");
+  Assert.deepEqual(
+    localSpaces.map(s => s.id),
+    ["default", "aviary-id"],
+    "Deleted space removed and remaining spaces ordered per remote"
+  );
+
+  WindowSyncModel.setProvider(null);
+  Services.prefs.clearUserPref("browser.spaces.list");
+  Services.prefs.clearUserPref("browser.windowSync.crossMachineScope");
+  Services.prefs.clearUserPref("browser.windowSync.lastUploadedHashes");
+});
