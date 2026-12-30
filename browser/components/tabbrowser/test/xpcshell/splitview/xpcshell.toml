@@ -5,3 +5,5 @@ run-if = [
 firefox-appdir = "browser"
 
 ["test_SplitLayoutModel.js"]
+
+["test_WindowSyncModel.js"]

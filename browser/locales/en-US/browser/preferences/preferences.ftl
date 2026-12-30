@@ -297,6 +297,29 @@ spaces-cmd-number-switches-spaces =
     .label = Use ⌘1 to ⌘9 to switch spaces
     .description = ⌃1 to ⌃9 then select tabs. When off, ⌘1 to ⌘9 select tabs and ⌃1 to ⌃9 switch spaces.
 
+window-sync-mode =
+    .label = Sync tabs across windows
+    .description = Open new windows as synced views of your spaces and tabs.
+
+window-sync-mode-all =
+    .label = All tabs and pinned items
+
+window-sync-mode-pinned =
+    .label = Pinned items and spaces only
+
+window-sync-mode-off =
+    .label = Off (independent windows)
+
+window-sync-cross-machine-mode =
+    .label = Sync spaces and tabs across devices (Mozilla Account)
+    .description = Sync your sidebar across machines signed into your Mozilla Account.
+
+window-sync-cross-machine-inherit =
+    .label = Same as this device
+
+window-sync-cross-machine-off =
+    .label = Off (this device only)
+
 split-pane-split-keys-override-sites =
     .label = Use ⌘⇧I, J, K and L to split panes, even on sites that use those keys
     .description = When off, a site that uses these keys gets them first. ⌃⌘⇧ with the same letters always splits.

@@ -257,8 +257,12 @@ const CHROME_FLAGS_MAP = [
 const ARG_WEB_EXTENSION_POPUP_WINDOW = "web-extension-popup-window";
 /** Whether a window should be displayed with minimal chrome UI. */
 const ARG_CHROMELESS_WINDOW = "chromeless-window";
+/** Whether a window is excluded from local multi-window sync. */
+const ARG_UNSYNCED_WINDOW = "unsynced-window";
 
-/** @typedef {"web-extension-popup-window"|"chromeless-window"} WindowArgument */
+/** @typedef {"web-extension-popup-window"|"chromeless-window"|"unsynced-window"} WindowArgument */
+
+const SECONDARY_CLOSING_WIN_DATA = new WeakSet();
 
 /**
  * @typedef {Partial<Record<WindowArgument, true>>} WindowArgumentsState
@@ -366,6 +370,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///browser/components/sessionstore/TabStateCache.sys.mjs",
   TabStateFlusher:
     "moz-src:///browser/components/sessionstore/TabStateFlusher.sys.mjs",
+  WindowSync: "moz-src:///browser/components/tabbrowser/WindowSync.sys.mjs",
   setTimeout: "resource://gre/modules/Timer.sys.mjs",
   blankURI: () => Services.io.newURI("about:blank"),
   gRestoreWindowsToVirtualDesktop: {
@@ -1809,6 +1814,11 @@ class _SessionStore {
         true;
     }
 
+    if (aWindow.document.documentElement.hasAttribute(ARG_UNSYNCED_WINDOW)) {
+      this.#windows[this.#windowIds.get(aWindow)].args[ARG_UNSYNCED_WINDOW] =
+        true;
+    }
+
     if (
       aWindow.document.documentElement.hasAttribute(
         ARG_WEB_EXTENSION_POPUP_WINDOW
@@ -2217,6 +2227,9 @@ class _SessionStore {
     aWindow.gBrowser.removeEventListener("XULFrameLoaderCreated", this);
 
     let winData = this.#windows[this.#windowIds.get(aWindow)];
+    if (lazy.WindowSync.isSecondaryClosingWindow(aWindow)) {
+      SECONDARY_CLOSING_WIN_DATA.add(winData);
+    }
 
     // Collect window data only when *not* closed during shutdown.
     if (lazy.RunState.isRunning) {
@@ -2428,6 +2441,9 @@ class _SessionStore {
    *        a window flush).
    */
   #maybeSaveClosedWindow(winData, isLastWindow) {
+    if (SECONDARY_CLOSING_WIN_DATA.has(winData) && !isLastWindow) {
+      return;
+    }
     // Make sure SessionStore is still running, and make sure that we
     // haven't chosen to forget this window.
     if (
@@ -3037,6 +3053,7 @@ class _SessionStore {
 
     // Only restore if browser has been lazy.
     if (
+      !aTab._windowSyncSwapping &&
       TAB_LAZY_STATES.has(aTab) &&
       !TAB_STATE_FOR_BROWSER.has(browser) &&
       lazy.TabStateCache.get(browser.permanentKey)
@@ -3513,6 +3530,9 @@ class _SessionStore {
    * @param {MozTabbrowserTab} tab
    */
   #maybeRestoreTabContent(tab) {
+    if (tab._windowSyncSwapping) {
+      return;
+    }
     let browser = tab.linkedBrowser;
 
     if (TAB_STATE_FOR_BROWSER.get(browser) == TAB_STATE_NEEDS_RESTORE) {
@@ -5909,6 +5929,17 @@ class _SessionStore {
     var ix;
 
     // collect the data for all windows
+    let winDataToWindow = new Map();
+    let windowById = new Map();
+    for (let win of this.#orderedBrowserWindows) {
+      let winId = this.#windowIds.get(win);
+      if (winId) {
+        windowById.set(winId, win);
+      }
+    }
+    let hasMultipleSyncedWindows =
+      lazy.WindowSync.isEnabled() &&
+      lazy.WindowSync.getSyncedWindows().length > 1;
     for (ix in this.#windows) {
       if (
         this.#windows[ix]._restoring ||
@@ -5918,7 +5949,24 @@ class _SessionStore {
         // window data is still in #statesToRestore, or the window isn't saved
         continue;
       }
-      total.push(this.#windows[ix]);
+      let win = windowById.get(ix);
+      let entry =
+        hasMultipleSyncedWindows && win && lazy.WindowSync.isSyncedWindow(win)
+          ? {
+              ...this.#windows[ix],
+              tabs: this.#windows[ix].tabs ? [...this.#windows[ix].tabs] : [],
+              groups: this.#windows[ix].groups
+                ? [...this.#windows[ix].groups]
+                : [],
+              splitViews: this.#windows[ix].splitViews
+                ? [...this.#windows[ix].splitViews]
+                : [],
+            }
+          : this.#windows[ix];
+      if (win) {
+        winDataToWindow.set(entry, win);
+      }
+      total.push(entry);
       ids.push(ix);
       if (!this.#windows[ix].isPopup) {
         nonPopupCount++;
@@ -5983,6 +6031,10 @@ class _SessionStore {
       session,
       global: this.#globalState.getState(),
     };
+
+    if (hasMultipleSyncedWindows) {
+      lazy.WindowSync.prepareSessionStateForSave(state, winDataToWindow);
+    }
 
     // Collect and store session cookies.
     state.cookies = lazy.SessionCookies.collect();
@@ -6460,6 +6512,10 @@ class _SessionStore {
     // Restore tabs, if any.
     if (winData.tabs.length) {
       this.#restoreTabs(aWindow, tabs, winData.tabs, selectTab);
+    }
+
+    if (lazy.WindowSync.isEnabled()) {
+      lazy.WindowSync.onSessionWindowRestored(aWindow, winData);
     }
 
     // set smoothScroll back to the original value
@@ -7628,6 +7684,9 @@ class _SessionStore {
     }
     if (winState.args?.[ARG_CHROMELESS_WINDOW]) {
       extraOptions.setPropertyAsBool(ARG_CHROMELESS_WINDOW, true);
+    }
+    if (winState.args?.[ARG_UNSYNCED_WINDOW]) {
+      extraOptions.setPropertyAsBool(ARG_UNSYNCED_WINDOW, true);
     }
 
     this.#log.debug(

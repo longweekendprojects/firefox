@@ -124,6 +124,18 @@ export class MozTabSplitViewWrapper extends MozXULElement {
       : null;
   }
 
+  get syncId() {
+    return this.getAttribute("sync-id") || null;
+  }
+
+  set syncId(val) {
+    if (val) {
+      this.setAttribute("sync-id", val);
+    } else {
+      this.removeAttribute("sync-id");
+    }
+  }
+
   /**
    * Collect data related to a single tab splitview, synchronously.
    *
@@ -136,6 +148,9 @@ export class MozTabSplitViewWrapper extends MozXULElement {
       id: this.splitViewId,
       numberOfTabs: tabs.length,
     };
+    if (this.syncId) {
+      state.syncId = this.syncId;
+    }
     if (tabs.length > 1) {
       const M = layoutModel();
       state.layout = M.serialize(
@@ -833,6 +848,23 @@ export class MozTabSplitViewWrapper extends MozXULElement {
       panes().render(this);
     }
     if (persist) {
+      this.#notifyLayoutChanged();
+    }
+  }
+
+  applySerializedLayout(serializedLayout, { notify = false } = {}) {
+    if (!serializedLayout || this.#tabs.length < 2) {
+      return;
+    }
+    const M = layoutModel();
+    this.#layout = M.mapIds(
+      M.deserialize(serializedLayout, [...this.#tabs.keys()]),
+      index => this.#tabs[index]
+    );
+    if (this.hasActiveTab) {
+      panes().render(this);
+    }
+    if (notify) {
       this.#notifyLayoutChanged();
     }
   }

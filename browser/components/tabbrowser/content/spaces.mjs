@@ -288,6 +288,10 @@ function apply() {
   updateGroups();
 }
 
+export function syncVisibility() {
+  apply();
+}
+
 function updateGroups() {
   for (let group of gBrowser.tabGroups) {
     let hide = group.tabs.length && group.tabs.every(isHiddenBySpaces);

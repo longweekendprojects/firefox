@@ -32,6 +32,9 @@ document.addEventListener(
               OpenBrowserWindow();
             }
             break;
+          case "cmd_newUnsyncedNavigator":
+            OpenBrowserWindow({ unsynced: true });
+            break;
           case "cmd_newLittleWindow":
             openLittleWindow();
             break;

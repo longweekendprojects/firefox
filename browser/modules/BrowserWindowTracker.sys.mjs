@@ -338,6 +338,7 @@ export const BrowserWindowTracker = {
     let {
       openerWindow = undefined,
       private: isPrivate = false,
+      unsynced = false,
       features = undefined,
       all = true,
       args = null,
@@ -371,6 +372,25 @@ export const BrowserWindowTracker = {
         Ci.nsISupportsString
       );
       args.data = loadURIString;
+    }
+
+    if (unsynced) {
+      let extraOptions = Cc["@mozilla.org/hash-property-bag;1"].createInstance(
+        Ci.nsIWritablePropertyBag2
+      );
+      extraOptions.setPropertyAsBool("unsynced-window", true);
+      if (args instanceof Ci.nsIMutableArray) {
+        if (args.length < 2) {
+          args.appendElement(extraOptions);
+        }
+      } else {
+        let arrayArgs = Cc["@mozilla.org/array;1"].createInstance(
+          Ci.nsIMutableArray
+        );
+        arrayArgs.appendElement(args);
+        arrayArgs.appendElement(extraOptions);
+        args = arrayArgs;
+      }
     }
 
     if (remote) {

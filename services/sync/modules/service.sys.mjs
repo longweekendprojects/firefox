@@ -108,6 +108,15 @@ function getEngineModules() {
       whenFalse: "CreditCardsEngine",
     };
   }
+  if (
+    AppConstants.MOZ_APP_NAME != "thunderbird" &&
+    Svc.PrefBranch.getBoolPref("engine.windowsync.available", false)
+  ) {
+    result.WindowSync = {
+      module: "windowsync.sys.mjs",
+      symbol: "WindowSyncEngine",
+    };
+  }
   result["Extension-Storage"] = {
     module: "extension-storage.sys.mjs",
     controllingPref: "webextensions.storage.sync.kinto",

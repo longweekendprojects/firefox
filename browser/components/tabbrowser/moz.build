@@ -34,6 +34,9 @@ MOZ_SRC_FILES += [
     "TabMetrics.sys.mjs",
     "TabsList.sys.mjs",
     "TabUnloader.sys.mjs",
+    "WindowSync.sys.mjs",
+    "WindowSyncModel.sys.mjs",
+    "WindowSyncSnapshot.sys.mjs",
 ]
 
 TESTING_JS_MODULES += [

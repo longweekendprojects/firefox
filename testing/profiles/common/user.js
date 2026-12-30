@@ -94,6 +94,9 @@ user_pref("browser.tabs.pinnedTiles.columns", -2);
 user_pref("browser.tabs.vertical.newTabButtonAtTop", false);
 // Shift+click opens links in a new window, as most tests expect
 user_pref("browser.peek.enabled", false);
+// Keep browser windows independent in tests unless a test opts in.
+user_pref("browser.windowSync.enabled", false);
+user_pref("services.sync.engine.windowsync.available", false);
 // Don't pull Top Sites content from the network
 user_pref("browser.topsites.contile.enabled", false);
 // Don't pull weather data from the network

@@ -77,6 +77,7 @@ const lazy = XPCOMUtils.declareLazy({
     "moz-src:///browser/components/urlbar/UrlbarProviderOpenTabs.sys.mjs",
   UrlbarUtils: "moz-src:///browser/components/urlbar/UrlbarUtils.sys.mjs",
   webrtcUI: "resource:///modules/webrtcUI.sys.mjs",
+  WindowSync: "moz-src:///browser/components/tabbrowser/WindowSync.sys.mjs",
 });
 
 /**
@@ -3865,6 +3866,55 @@ export class Tabbrowser {
   }
 
   /**
+   * Destroys a non-selected browser and replaces it with a lazy placeholder
+   * without touching SessionStore's cached state or marking the tab discarded.
+   *
+   * @param {MozTabbrowserTab} aTab
+   * @returns {boolean}
+   */
+  demoteBrowserToLazy(aTab) {
+    if (!aTab || aTab.selected || !aTab.linkedPanel) {
+      return false;
+    }
+    let browser = aTab.linkedBrowser;
+    if (!browser) {
+      return false;
+    }
+
+    Tabbrowser.#browserParams.set(aTab, {
+      uriIsAboutBlank: true,
+      remoteType: browser.remoteType,
+      usingPreloadedContent: false,
+    });
+
+    let filter = Tabbrowser.#tabFilters.get(aTab);
+    let listener = Tabbrowser.#tabListeners.get(aTab);
+    if (filter && listener) {
+      try {
+        browser.webProgress?.removeProgressListener(filter);
+        filter.removeProgressListener(listener);
+      } catch {}
+      listener.destroy();
+    }
+    Tabbrowser.#tabListeners.delete(aTab);
+    Tabbrowser.#tabFilters.delete(aTab);
+
+    let findBar = Tabbrowser.#findBars.get(aTab);
+    if (findBar) {
+      findBar.close(true);
+      findBar.remove();
+      Tabbrowser.#findBars.delete(aTab);
+    }
+
+    browser.destroy();
+    this.getPanel(browser)?.remove();
+    aTab.removeAttribute("linkedpanel");
+    this.#createLazyBrowser(aTab);
+    this._switcher?.onTabDiscarded(aTab);
+    return true;
+  }
+
+  /**
    * Loads a tab with a default null principal unless specified
    *
    * @param {string} aURI
@@ -4111,8 +4161,14 @@ export class Tabbrowser {
       schemelessInput,
       hasValidUserGestureActivation = false,
       textDirectiveUserActivation = false,
+      windowSyncMirror = false,
     }
   ) {
+    if (windowSyncMirror) {
+      createLazyBrowser = true;
+      skipLoad = true;
+      skipAnimation = true;
+    }
     // All callers of addTab need to pass a valid triggeringPrincipal.
     if (!triggeringPrincipal) {
       throw new Error(
@@ -4222,36 +4278,38 @@ export class Tabbrowser {
       if (createLazyBrowser) {
         this.#createLazyBrowser(t);
 
-        if (lazyBrowserURI) {
-          // Lazy browser must be explicitly registered so tab will appear as
-          // a switch-to-tab candidate in autocomplete.
-          lazy.UrlbarProviderOpenTabs.registerOpenTab(
-            lazyBrowserURI.spec,
-            t.userContextId,
-            tabGroup?.id,
-            lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal)
-          );
-          b.registeredOpenURI = lazyBrowserURI;
-        }
-        // If we're not inserting the tab into the DOM, we can't set the tab
-        // state meaningfully. Session restore (the only caller who does this)
-        // will have to do this work itself later, when the tabs have been
-        // inserted.
-        if (insertTab) {
-          lazy.SessionStore.setTabState(t, {
-            entries: [
-              {
-                url: lazyBrowserURI?.spec || "about:blank",
-                title: lazyTabTitle,
-                triggeringPrincipal_base64:
-                  lazy.E10SUtils.serializePrincipal(triggeringPrincipal),
-              },
-            ],
-            // Make sure to store the userContextId associated to the lazy tab
-            // otherwise it would be created as a default tab when recreated on a
-            // session restore (See Bug 1819794).
-            userContextId,
-          });
+        if (!windowSyncMirror) {
+          if (lazyBrowserURI) {
+            // Lazy browser must be explicitly registered so tab will appear as
+            // a switch-to-tab candidate in autocomplete.
+            lazy.UrlbarProviderOpenTabs.registerOpenTab(
+              lazyBrowserURI.spec,
+              t.userContextId,
+              tabGroup?.id,
+              lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal)
+            );
+            b.registeredOpenURI = lazyBrowserURI;
+          }
+          // If we're not inserting the tab into the DOM, we can't set the tab
+          // state meaningfully. Session restore (the only caller who does this)
+          // will have to do this work itself later, when the tabs have been
+          // inserted.
+          if (insertTab) {
+            lazy.SessionStore.setTabState(t, {
+              entries: [
+                {
+                  url: lazyBrowserURI?.spec || "about:blank",
+                  title: lazyTabTitle,
+                  triggeringPrincipal_base64:
+                    lazy.E10SUtils.serializePrincipal(triggeringPrincipal),
+                },
+              ],
+              // Make sure to store the userContextId associated to the lazy tab
+              // otherwise it would be created as a default tab when recreated on a
+              // session restore (See Bug 1819794).
+              userContextId,
+            });
+          }
         }
       } else {
         this.#insertBrowser(t, true);
@@ -5394,6 +5452,7 @@ export class Tabbrowser {
       splitViewWorkingData.set(splitViewData.id, {
         numberOfTabs: splitViewData.numberOfTabs,
         layout: splitViewData.layout,
+        syncId: splitViewData.syncId || null,
         node: undefined,
         tabs: [],
       });
@@ -5559,6 +5618,9 @@ export class Tabbrowser {
         // One tab is not a split view; keep it as an ordinary tab.
         splitView.node.replaceWith(...splitView.tabs);
       } else if (splitView.node) {
+        if (splitView.syncId) {
+          splitView.node.syncId = splitView.syncId;
+        }
         splitView.node.addTabs(splitView.tabs, {
           isSessionRestore: true,
           layout: splitView.layout,
@@ -7913,30 +7975,146 @@ export class Tabbrowser {
     return true;
   }
 
-  swapBrowsers(aOurTab, aOtherTab) {
+  swapBrowsers(aOurTab, aOtherTab, { transferState = false } = {}) {
+    if (transferState) {
+      if (
+        lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal) !=
+        lazy.PrivateBrowsingUtils.isWindowPrivate(aOtherTab.documentGlobal)
+      ) {
+        return false;
+      }
+      if (
+        this.documentGlobal.gFissionBrowser !=
+        aOtherTab.documentGlobal.gFissionBrowser
+      ) {
+        return false;
+      }
+      this.#insertBrowser(aOurTab);
+      let ourBrowser = this.getBrowserForTab(aOurTab);
+      let otherBrowser = aOtherTab.linkedBrowser;
+      if (!otherBrowser || !aOtherTab.linkedPanel) {
+        return false;
+      }
+      if (otherBrowser.hasAttribute("usercontextid")) {
+        ourBrowser.setAttribute(
+          "usercontextid",
+          otherBrowser.getAttribute("usercontextid")
+        );
+      } else {
+        ourBrowser.removeAttribute("usercontextid");
+      }
+      if (ourBrowser.isRemoteBrowser != otherBrowser.isRemoteBrowser) {
+        try {
+          this.updateBrowserRemoteness(ourBrowser, {
+            remoteType: otherBrowser.isRemoteBrowser
+              ? lazy.E10SUtils.DEFAULT_REMOTE_TYPE
+              : lazy.E10SUtils.NOT_REMOTE,
+          });
+        } catch {
+          return false;
+        }
+      }
+      if (ourBrowser.isRemoteBrowser != otherBrowser.isRemoteBrowser) {
+        return false;
+      }
+    }
+
     let otherBrowser = aOtherTab.linkedBrowser;
+    let ourBrowser = this.getBrowserForTab(aOurTab);
+    let otherTabListener = Tabbrowser.#tabListeners.get(aOtherTab);
+    let stateFlags = transferState && otherTabListener ? otherTabListener._stateFlags : 0;
+
+    let modifiedAttrs = [];
+    if (transferState) {
+      let srcBrowserId = otherBrowser.browserId;
+      if (aOtherTab.hasAttribute("muted")) {
+        aOurTab.toggleAttribute("muted", true);
+        aOurTab.muteReason = aOtherTab.muteReason;
+        modifiedAttrs.push("muted");
+      } else if (aOurTab.hasAttribute("muted")) {
+        aOurTab.removeAttribute("muted");
+        modifiedAttrs.push("muted");
+      }
+      if (aOtherTab.hasAttribute("soundplaying")) {
+        aOurTab.toggleAttribute("soundplaying", true);
+        modifiedAttrs.push("soundplaying");
+      }
+      if (aOtherTab.hasAttribute("usercontextid")) {
+        aOurTab.setUserContextId(aOtherTab.userContextId);
+        modifiedAttrs.push("usercontextid");
+      }
+      if (aOtherTab.hasAttribute("sharing")) {
+        aOurTab.setAttribute("sharing", aOtherTab.getAttribute("sharing"));
+        aOtherTab.removeAttribute("sharing");
+        modifiedAttrs.push("sharing");
+        ourBrowser._sharingState = otherBrowser._sharingState;
+        lazy.webrtcUI.swapBrowserForNotification(otherBrowser, ourBrowser);
+      }
+      if (aOtherTab.hasAttribute("pictureinpicture")) {
+        aOurTab.toggleAttribute("pictureinpicture", true);
+        aOtherTab.removeAttribute("pictureinpicture");
+        modifiedAttrs.push("pictureinpicture");
+        let event = new this.documentGlobal.CustomEvent(
+          "TabSwapPictureInPicture",
+          { detail: aOurTab }
+        );
+        aOtherTab.dispatchEvent(event);
+      }
+      if (aOtherTab.hasAttribute("busy")) {
+        aOurTab.setAttribute("busy", "true");
+        modifiedAttrs.push("busy");
+        if (aOurTab.selected) {
+          this._isBusy = true;
+        }
+      }
+      if (!ourBrowser.mIconURL && otherBrowser.mIconURL) {
+        this.setIcon(aOurTab, otherBrowser.mIconURL);
+      }
+      aOurTab.removeAttribute("pending");
+      aOurTab.removeAttribute("discarded");
+      lazy.SitePermissions.copyTemporaryPermissions(
+        srcBrowserId,
+        otherBrowser,
+        ourBrowser
+      );
+    }
 
     // We aren't closing the other tab so, we also need to swap its tablisteners.
     let filter = Tabbrowser.#tabFilters.get(aOtherTab);
     let tabListener = Tabbrowser.#tabListeners.get(aOtherTab);
-    otherBrowser.webProgress.removeProgressListener(filter);
-    filter.removeProgressListener(tabListener);
+    if (filter && tabListener) {
+      otherBrowser.webProgress.removeProgressListener(filter);
+      filter.removeProgressListener(tabListener);
+    }
 
     // Perform the docshell swap through the common mechanism.
-    this.#swapBrowserDocShells(aOurTab, otherBrowser);
+    this.#swapBrowserDocShells(aOurTab, otherBrowser, stateFlags);
 
     // Restore the listeners for the swapped in tab.
-    tabListener = new TabProgressListener(
-      aOtherTab,
-      otherBrowser,
-      false,
-      false
-    );
-    Tabbrowser.#tabListeners.set(aOtherTab, tabListener);
+    if (filter) {
+      tabListener = new TabProgressListener(
+        aOtherTab,
+        otherBrowser,
+        false,
+        false
+      );
+      Tabbrowser.#tabListeners.set(aOtherTab, tabListener);
 
-    const notifyAll = Ci.nsIWebProgress.NOTIFY_ALL;
-    filter.addProgressListener(tabListener, notifyAll);
-    otherBrowser.webProgress.addProgressListener(filter, notifyAll);
+      const notifyAll = Ci.nsIWebProgress.NOTIFY_ALL;
+      filter.addProgressListener(tabListener, notifyAll);
+      otherBrowser.webProgress.addProgressListener(filter, notifyAll);
+    }
+
+    if (transferState) {
+      this.setTabTitle(aOurTab);
+      if (aOurTab.selected) {
+        this.updateCurrentBrowser(true);
+      }
+      if (modifiedAttrs.length) {
+        this._tabAttrModified(aOurTab, modifiedAttrs);
+      }
+    }
+    return true;
   }
 
   #swapBrowserDocShells(aOurTab, aOtherBrowser, aStateFlags) {
@@ -7970,11 +8148,39 @@ export class Tabbrowser {
     // so we need to toggle 'hidden' to make swapping work in this case.
     ourBrowserContainer.hidden = otherBrowserContainer.hidden = false;
 
-    // Swap the docshells
-    ourBrowser.swapDocShells(aOtherBrowser);
+    // Dormant split-view panels use display:none, which drops their primary
+    // frame and makes nsFrameLoader::SwapWithOtherRemoteLoader fail. Temporarily
+    // force layout on hidden panels across the synchronous swap.
+    let ourPanel = this.getPanel(ourBrowser);
+    let otherWin = aOtherBrowser.ownerDocument?.defaultView;
+    let otherPanel = otherWin?.gBrowser?.getPanel(aOtherBrowser);
+    let restoreDisplay = [];
+    for (let panel of [ourPanel, otherPanel]) {
+      let win = panel?.ownerDocument?.defaultView;
+      if (win && win.getComputedStyle(panel).display == "none") {
+        restoreDisplay.push([
+          panel,
+          panel.style.getPropertyValue("display"),
+          panel.style.getPropertyPriority("display"),
+        ]);
+        panel.style.setProperty("display", "flex", "important");
+      }
+    }
 
-    ourBrowserContainer.hidden = ourBrowserContainerWasHidden;
-    otherBrowserContainer.hidden = otherBrowserContainerWasHidden;
+    // Swap the docshells
+    try {
+      ourBrowser.swapDocShells(aOtherBrowser);
+    } finally {
+      for (let [panel, value, priority] of restoreDisplay) {
+        if (value) {
+          panel.style.setProperty("display", value, priority);
+        } else {
+          panel.style.removeProperty("display");
+        }
+      }
+      ourBrowserContainer.hidden = ourBrowserContainerWasHidden;
+      otherBrowserContainer.hidden = otherBrowserContainerWasHidden;
+    }
 
     // Swap permanentKey properties.
     let ourPermanentKey = ourBrowser.permanentKey;
@@ -8250,6 +8456,16 @@ export class Tabbrowser {
     // tell a new window to take the "dropped" tab
     let args = Cc["@mozilla.org/array;1"].createInstance(Ci.nsIMutableArray);
     args.appendElement(/** @type {nsISupports} */ (aTab.splitview ?? aTab));
+    const unsynced =
+      features.unsynced ?? lazy.WindowSync.isSyncedWindow(this.documentGlobal);
+    delete features.unsynced;
+    if (unsynced) {
+      let extraOptions = Cc["@mozilla.org/hash-property-bag;1"].createInstance(
+        Ci.nsIWritablePropertyBag2
+      );
+      extraOptions.setPropertyAsBool("unsynced-window", true);
+      args.appendElement(extraOptions);
+    }
     return lazy.BrowserWindowTracker.openWindow({
       private: lazy.PrivateBrowsingUtils.isWindowPrivate(this.documentGlobal),
       features: Object.entries(features)

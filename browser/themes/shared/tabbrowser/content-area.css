@@ -415,6 +415,16 @@
   min-width: var(--content-area-min-size);
 }
 
+.browserStack > canvas.window-sync-snapshot {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: block;
+  background-color: var(--tabpanel-background-color);
+  cursor: pointer;
+  z-index: 2;
+}
+
 #tabbrowser-tabpanels {
   appearance: none;
   padding: 0;

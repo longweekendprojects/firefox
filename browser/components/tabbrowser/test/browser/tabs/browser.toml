@@ -753,3 +753,11 @@ tags = "vertical-tabs"
 fail-if = [
   "vertical_tab", # Bug 1976110, fails in the "vertical-tabs" variant
 ]
+
+["browser_window_sync_close_and_sessionstore.js"]
+
+["browser_window_sync_mirroring_and_scope.js"]
+
+["browser_window_sync_ownership_and_snapshots.js"]
+
+["browser_window_sync_unsynced_windows.js"]

@@ -367,4 +367,6 @@ run-sequentially = ["true"] # Disproportionately slows down full test run, bug 1
 ["test_utils_notify.js"]
 
 ["test_utils_passphrase.js"]
+
+["test_windowsync_engine.js"]
 # We have a number of other libraries that are pretty much standalone.

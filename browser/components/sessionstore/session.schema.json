@@ -272,6 +272,10 @@
             "chromeless-window": {
               "description": "Window with minimal chrome UI",
               "type": "boolean"
+            },
+            "unsynced-window": {
+              "description": "Window excluded from local multi-window sync",
+              "type": "boolean"
             }
           }
         },
@@ -315,6 +319,23 @@
         },
         "workspaceID": {
           "type": ["null", "string"]
+        },
+        "syncedView": {
+          "description": "View-only state for a secondary synced browser window",
+          "type": "object",
+          "properties": {
+            "activeSpace": {
+              "type": ["null", "string"]
+            },
+            "selectedSyncId": {
+              "type": ["null", "string"]
+            },
+            "scope": {
+              "type": "string",
+              "enum": ["all", "pinned"]
+            }
+          },
+          "unevaluatedProperties": false
         }
       },
       "required": ["tabs"]
@@ -355,6 +376,10 @@
         },
         "numberOfTabs": {
           "type": "integer"
+        },
+        "syncId": {
+          "type": "string",
+          "description": "Stable identifier used by WindowSync to mirror split views across windows"
         },
         "layout": {
           "type": "object",

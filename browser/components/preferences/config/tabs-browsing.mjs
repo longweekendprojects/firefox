@@ -56,6 +56,10 @@ Preferences.addAll([
   { id: "browser.littlewindow.externalLinks", type: "bool" },
   { id: "browser.tabs.splitview.paneShortcutsOverrideSites", type: "bool" },
   { id: "browser.spaces.cmdNumberSwitchesSpaces", type: "bool" },
+  { id: "browser.windowSync.enabled", type: "bool" },
+  { id: "browser.windowSync.scope", type: "string" },
+  { id: "browser.windowSync.crossMachineScope", type: "string" },
+  { id: "services.sync.engine.windowsync", type: "bool" },
   { id: "browser.tabs.warnOnClose", type: "bool" },
   { id: "browser.warnOnQuitShortcut", type: "bool" },
   { id: "browser.tabs.warnOnOpen", type: "bool" },
@@ -202,6 +206,64 @@ Preferences.addSetting({
   id: "cmdNumberSwitchesSpaces",
   pref: "browser.spaces.cmdNumberSwitchesSpaces",
   visible: () => lazy.AppConstants.platform == "macosx",
+});
+Preferences.addSetting({
+  id: "windowSyncEnabled",
+  pref: "browser.windowSync.enabled",
+});
+Preferences.addSetting({
+  id: "windowSyncScope",
+  pref: "browser.windowSync.scope",
+});
+Preferences.addSetting({
+  id: "windowSyncEngineEnabled",
+  pref: "services.sync.engine.windowsync",
+});
+Preferences.addSetting({
+  id: "windowSyncCrossMachineScope",
+  pref: "browser.windowSync.crossMachineScope",
+});
+Preferences.addSetting({
+  id: "windowSyncMode",
+  deps: ["windowSyncEnabled", "windowSyncScope"],
+  get(_, { windowSyncEnabled, windowSyncScope }) {
+    if (!windowSyncEnabled.value) {
+      return "off";
+    }
+    return windowSyncScope.value == "pinned" ? "pinned" : "all";
+  },
+  set(value, { windowSyncEnabled, windowSyncScope }) {
+    if (value == "off") {
+      windowSyncEnabled.value = false;
+    } else {
+      windowSyncScope.value = value == "pinned" ? "pinned" : "all";
+      windowSyncEnabled.value = true;
+    }
+  },
+});
+Preferences.addSetting({
+  id: "windowSyncCrossMachineMode",
+  deps: ["windowSyncEngineEnabled", "windowSyncCrossMachineScope"],
+  get(_, { windowSyncEngineEnabled, windowSyncCrossMachineScope }) {
+    if (!windowSyncEngineEnabled.value) {
+      return "off";
+    }
+    if (
+      windowSyncCrossMachineScope.value == "all" ||
+      windowSyncCrossMachineScope.value == "pinned"
+    ) {
+      return windowSyncCrossMachineScope.value;
+    }
+    return "inherit";
+  },
+  set(value, { windowSyncEngineEnabled, windowSyncCrossMachineScope }) {
+    if (value == "off") {
+      windowSyncEngineEnabled.value = false;
+    } else {
+      windowSyncCrossMachineScope.value = value;
+      windowSyncEngineEnabled.value = true;
+    }
+  },
 });
 Preferences.addSetting({
   id: "openAppLinksInLittleWindow",
@@ -849,6 +911,27 @@ SettingGroupManager.registerGroups({
           {
             id: "cmdNumberSwitchesSpaces",
             l10nId: "spaces-cmd-number-switches-spaces",
+          },
+          {
+            id: "windowSyncMode",
+            l10nId: "window-sync-mode",
+            control: "moz-select",
+            options: [
+              { value: "all", l10nId: "window-sync-mode-all" },
+              { value: "pinned", l10nId: "window-sync-mode-pinned" },
+              { value: "off", l10nId: "window-sync-mode-off" },
+            ],
+          },
+          {
+            id: "windowSyncCrossMachineMode",
+            l10nId: "window-sync-cross-machine-mode",
+            control: "moz-select",
+            options: [
+              { value: "inherit", l10nId: "window-sync-cross-machine-inherit" },
+              { value: "all", l10nId: "window-sync-mode-all" },
+              { value: "pinned", l10nId: "window-sync-mode-pinned" },
+              { value: "off", l10nId: "window-sync-cross-machine-off" },
+            ],
           },
           {
             id: "warnOpenMany",

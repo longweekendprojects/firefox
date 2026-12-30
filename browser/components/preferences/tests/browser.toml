@@ -115,6 +115,8 @@ support-files = ["subdialog.xhtml", "subdialog2.xhtml"]
 
 ["browser_updates_managed_by_os.js"]
 
+["browser_window_sync_prefs.js"]
+
 ["browser_windows_launch_on_login.js"]
 run-if = [
   "os == 'win' && !msix",

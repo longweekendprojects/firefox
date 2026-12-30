@@ -211,6 +211,9 @@ var gBrowserInit = {
       if (extraOptions.hasKey("aswebauth")) {
         document.documentElement.setAttribute("aswebauth", true);
       }
+      if (extraOptions.hasKey("unsynced-window")) {
+        document.documentElement.setAttribute("unsynced-window", true);
+      }
     }
 
     let tabToAdopt = this.getTabToAdopt();
@@ -605,6 +608,9 @@ var gBrowserInit = {
         { global: "current" }
       );
       window.gSpaces.init();
+      ChromeUtils.importESModule(
+        "moz-src:///browser/components/tabbrowser/WindowSync.sys.mjs"
+      ).WindowSync.registerWindow(window);
       ChromeUtils.importESModule(
         "moz-src:///browser/components/tabbrowser/NavbarRepair.sys.mjs"
       ).NavbarRepair.run();

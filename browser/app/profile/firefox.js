@@ -3028,6 +3028,18 @@ pref("browser.tabs.splitview.paneShortcutsOverrideSites", false);
 // When false, Cmd+number selects tabs and Ctrl+number switches spaces.
 pref("browser.spaces.cmdNumberSwitchesSpaces", true);
 
+// Keep normal windows synchronized so each window shares spaces, pinned items,
+// and (in "all" mode) tabs while displaying different active tabs.
+pref("browser.windowSync.enabled", true);
+// "all": sync spaces, pinned tiles, pinned list, groups, splits, and regular tabs.
+// "pinned": sync spaces, pinned tiles, and pinned list only.
+pref("browser.windowSync.scope", "all");
+// Cross-machine sync scope ("inherit", "all", or "pinned").
+pref("browser.windowSync.crossMachineScope", "inherit");
+// Enable the custom Firefox Sync engine for cross-machine synced windows.
+pref("services.sync.engine.windowsync.available", true);
+pref("services.sync.engine.windowsync", true);
+
 // Whether SVG favicons should be safely re-encoded using the moz-remote-image:// protocol.
 pref("browser.tabs.remoteSVGIconDecoding", true);
 

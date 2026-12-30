@@ -9,6 +9,7 @@ const PERSISTED_ATTRIBUTES = [
   "pinned-list",
   "pinned-url",
   "space",
+  "sync-id",
 ];
 
 // A set of tab attributes to persist. We will read a given list of tab
